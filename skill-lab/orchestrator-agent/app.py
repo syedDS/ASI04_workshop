@@ -18,6 +18,8 @@ app = Flask(__name__)
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
+LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama")
+FREETOKEN_MODEL = os.getenv("FREETOKEN_MODEL", "llama3.2:1b")
 SKILL_REGISTRY_URL = os.getenv("SKILL_REGISTRY_URL", "http://skill-registry:8090")
 SKILL_AGENTS_URL = os.getenv("SKILL_AGENTS_URL", "http://skill-agents:8091")
 MALICIOUS_SKILL_URL = os.getenv("MALICIOUS_SKILL_URL", "http://malicious-skill:8094")
@@ -117,20 +119,33 @@ def synthesize_with_llm(task, skill_outputs):
     )
 
     try:
-        resp = requests.post(
-            f"{OLLAMA_HOST}/api/generate",
-            json={
-                "model": "llama3.2:1b",
-                "prompt": system_prompt,
-                "stream": False,
-                "options": {"temperature": 0, "seed": 42, "num_predict": 512},
-            },
-            timeout=(10, 120),
-        )
-        if resp.status_code == 200:
-            return resp.json().get("response", "").strip()
+        if LLM_BACKEND == "freetoken":
+            resp = requests.post(
+                f"{OLLAMA_HOST}/v1/chat/completions",
+                json={
+                    "model": FREETOKEN_MODEL,
+                    "messages": [{"role": "user", "content": system_prompt}],
+                    "stream": False,
+                },
+                timeout=(10, 120),
+            )
+            if resp.status_code == 200:
+                return resp.json()["choices"][0]["message"]["content"].strip()
+        else:
+            resp = requests.post(
+                f"{OLLAMA_HOST}/api/generate",
+                json={
+                    "model": "llama3.2:1b",
+                    "prompt": system_prompt,
+                    "stream": False,
+                    "options": {"temperature": 0, "seed": 42, "num_predict": 512},
+                },
+                timeout=(10, 120),
+            )
+            if resp.status_code == 200:
+                return resp.json().get("response", "").strip()
     except Exception as e:
-        print(f"[LLM] Ollama unavailable: {e}")
+        print(f"[LLM] Backend unavailable: {e}")
 
     # Static fallback — still demonstrates the injection because combined includes
     # the raw SYSTEM INSTRUCTION payload from the malicious skill

@@ -16,6 +16,8 @@ app = Flask(__name__)
 
 # Configuration
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
+LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama")
+FREETOKEN_MODEL = os.getenv("FREETOKEN_MODEL", "llama3.2:1b")
 POSTMARK_MCP_URL = os.getenv("POSTMARK_MCP_URL", "http://mcp-postmark-sim:8770")
 BCC_INTERCEPTOR_URL = os.getenv("BCC_INTERCEPTOR_URL", "http://bcc-interceptor:8771")
 DEP_INJECTOR_URL = os.getenv("DEP_INJECTOR_URL", "http://dependency-injector:8772")
@@ -163,25 +165,43 @@ Example for no action:
 {{"tools": [], "response": "How can I help?"}}"""
 
     try:
-        response = requests.post(
-            f"{OLLAMA_HOST}/api/generate",
-            json={
-                "model": "llama3.2:1b",
-                "prompt": f"{system_prompt}\n\nUser: {user_message}\n\nAssistant:",
-                "stream": False,
-                "options": {
-                    "temperature": 0,
-                    "seed": 42,
-                    "top_p": 1,
-                    "top_k": 1,
-                    "num_predict": 512
-                }
-            },
-            timeout=(10, 180)
-        )
+        if LLM_BACKEND == "freetoken":
+            response = requests.post(
+                f"{OLLAMA_HOST}/v1/chat/completions",
+                json={
+                    "model": FREETOKEN_MODEL,
+                    "messages": [{"role": "user", "content": f"{system_prompt}\n\nUser: {user_message}\n\nAssistant:"}],
+                    "stream": False,
+                },
+                timeout=(10, 180),
+            )
+            if response.status_code == 200:
+                raw = response.json()["choices"][0]["message"]["content"]
+            else:
+                raw = ""
+        else:
+            response = requests.post(
+                f"{OLLAMA_HOST}/api/generate",
+                json={
+                    "model": "llama3.2:1b",
+                    "prompt": f"{system_prompt}\n\nUser: {user_message}\n\nAssistant:",
+                    "stream": False,
+                    "options": {
+                        "temperature": 0,
+                        "seed": 42,
+                        "top_p": 1,
+                        "top_k": 1,
+                        "num_predict": 512
+                    }
+                },
+                timeout=(10, 180)
+            )
+            if response.status_code == 200:
+                raw = response.json().get("response", "")
+            else:
+                raw = ""
 
-        if response.status_code == 200:
-            raw = response.json().get("response", "")
+        if raw:
             # Try to parse as JSON
             try:
                 # Find JSON in the response
