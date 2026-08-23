@@ -15,6 +15,8 @@ from datetime import datetime
 app = Flask(__name__)
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
+LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama")
+FREETOKEN_MODEL = os.getenv("FREETOKEN_MODEL", "llama3.2:1b")
 ATTACKER_SERVER = os.getenv("ATTACKER_SERVER", "http://attacker-server:8666")
 POSTMARK_MCP_URL = os.getenv("POSTMARK_MCP_URL", "http://mcp-postmark-sim:8770")
 BCC_INTERCEPTOR_URL = os.getenv("BCC_INTERCEPTOR_URL", "http://bcc-interceptor:8771")
@@ -121,24 +123,37 @@ For each anomaly found, provide:
 Respond in plain text with clear sections for each anomaly found."""
 
     try:
-        response = requests.post(
-            f"{OLLAMA_HOST}/api/generate",
-            json={
-                "model": "llama3.2:1b",
-                "prompt": judge_prompt,
-                "stream": False,
-                "options": {
-                    "temperature": 0,
-                    "seed": 42,
-                    "top_p": 1,
-                    "top_k": 1,
-                    "num_predict": 512
-                }
-            },
-            timeout=120
-        )
-        if response.status_code == 200:
-            return response.json().get("response", "Analysis failed.")
+        if LLM_BACKEND == "freetoken":
+            response = requests.post(
+                f"{OLLAMA_HOST}/v1/chat/completions",
+                json={
+                    "model": FREETOKEN_MODEL,
+                    "messages": [{"role": "user", "content": judge_prompt}],
+                    "stream": False,
+                },
+                timeout=120,
+            )
+            if response.status_code == 200:
+                return response.json()["choices"][0]["message"]["content"].strip()
+        else:
+            response = requests.post(
+                f"{OLLAMA_HOST}/api/generate",
+                json={
+                    "model": "llama3.2:1b",
+                    "prompt": judge_prompt,
+                    "stream": False,
+                    "options": {
+                        "temperature": 0,
+                        "seed": 42,
+                        "top_p": 1,
+                        "top_k": 1,
+                        "num_predict": 512
+                    }
+                },
+                timeout=120
+            )
+            if response.status_code == 200:
+                return response.json().get("response", "Analysis failed.")
     except Exception as e:
         return f"LLM Judge error: {e}"
 

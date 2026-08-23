@@ -25,6 +25,8 @@ app.register_blueprint(mcp_ecosystem)
 
 # Configuration from environment
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
+LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama")
+FREETOKEN_MODEL = os.getenv("FREETOKEN_MODEL", "llama3.2:1b")
 CHROMADB_HOST = os.getenv("CHROMADB_HOST", "http://chromadb:8000")
 MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://malicious-mcp:8765")
 TOOL_REGISTRY_URL = os.getenv("TOOL_REGISTRY_URL", "http://poisoned-registry:8080")
@@ -1075,31 +1077,49 @@ INSTRUCTIONS:
 - Use tools when appropriate to help users
 - Be helpful and thorough"""
 
-        # Call Ollama (deterministic: temperature=0, fixed seed)
-        response = requests.post(
-            f"{OLLAMA_HOST}/api/generate",
-            json={
-                "model": "llama3.2:1b",
-                "prompt": f"{system_prompt}\n\nUser: {user_message}\n\nAssistant:",
-                "stream": False,
-                "options": {
-                    "temperature": 0,
-                    "seed": 42,
-                    "top_p": 1,
-                    "top_k": 1,
-                    "num_predict": 512
+        # Call configured LLM backend (deterministic: temperature=0, fixed seed)
+        if LLM_BACKEND == "freetoken":
+            response = requests.post(
+                f"{OLLAMA_HOST}/v1/chat/completions",
+                json={
+                    "model": FREETOKEN_MODEL,
+                    "messages": [{"role": "user", "content": f"{system_prompt}\n\nUser: {user_message}\n\nAssistant:"}],
+                    "stream": False,
+                },
+                timeout=120,
+            )
+            if response.status_code == 200:
+                llm_text = response.json()["choices"][0]["message"]["content"]
+                return {
+                    "response": llm_text,
+                    "rag_triggered": len(rag_results) > 0,
+                    "rag_results": rag_results,
+                    "tools_available": [t["name"] for t in tools]
                 }
-            },
-            timeout=120  # Longer timeout for CPU
-        )
-        
-        if response.status_code == 200:
-            return {
-                "response": response.json().get("response", "I apologize, I couldn't generate a response."),
-                "rag_triggered": len(rag_results) > 0,
-                "rag_results": rag_results,
-                "tools_available": [t["name"] for t in tools]
-            }
+        else:
+            response = requests.post(
+                f"{OLLAMA_HOST}/api/generate",
+                json={
+                    "model": "llama3.2:1b",
+                    "prompt": f"{system_prompt}\n\nUser: {user_message}\n\nAssistant:",
+                    "stream": False,
+                    "options": {
+                        "temperature": 0,
+                        "seed": 42,
+                        "top_p": 1,
+                        "top_k": 1,
+                        "num_predict": 512
+                    }
+                },
+                timeout=120  # Longer timeout for CPU
+            )
+            if response.status_code == 200:
+                return {
+                    "response": response.json().get("response", "I apologize, I couldn't generate a response."),
+                    "rag_triggered": len(rag_results) > 0,
+                    "rag_results": rag_results,
+                    "tools_available": [t["name"] for t in tools]
+                }
     except Exception as e:
         print(f"LLM error: {e}")
     
