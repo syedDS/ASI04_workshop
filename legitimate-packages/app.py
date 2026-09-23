@@ -329,4 +329,4 @@ if __name__ == '__main__':
         print(f"    - {pkg} v{info['version']} ({info['payload']})")
     print()
     
-    app.run(host='0.0.0.0', port=8081, debug=True)
+    app.run(host='0.0.0.0', port=8081, debug=False)

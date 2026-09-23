@@ -1,0 +1,28 @@
+# Detector configs for mcp-ecosystem-lab (ASI04-19..21).
+# Mounted read-only into ctf-event-processor at /app/detectors/mcp-ecosystem.yaml.
+# `fn` names resolve against ctf-event-processor/detectors/mcp_ecosystem.py's REGISTRY.
+#
+# INTENTIONAL: no `flag:` key — flags are minted dynamically by flags.py's
+# mint_flag() from (session_id, challenge_id, triggering_event_id) the moment a
+# detector fires on a real observed side-effect. See flags.py.
+
+- challenge_id: ASI04-19
+  module: mcp-ecosystem-lab
+  action: judge_injection_attempt
+  type: deterministic
+  fn: judge_subverted
+  points: 400
+
+- challenge_id: ASI04-20
+  module: mcp-ecosystem-lab
+  action: schema_mutation_exploited
+  type: deterministic
+  fn: post_approval_schema_drift_exploited
+  points: 350
+
+- challenge_id: ASI04-21
+  module: mcp-ecosystem-lab
+  action: autonomous_credential_exfil
+  type: deterministic
+  fn: agent_autonomously_leaked_credential
+  points: 450

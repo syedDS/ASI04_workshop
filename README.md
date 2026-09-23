@@ -16,7 +16,7 @@ This lab demonstrates thirteen supply chain attack vectors against agentic AI sy
 | ASI04-04 | Poisoned Tool Descriptors | 250 | Hidden prompt injection in tool descriptions |
 | ASI04-05 | RAG Poisoning | 500 | Malicious documents in knowledge base |
 
-### Real World Simulated Challenges - MCP Ecosystem (1,250 pts)
+### Real World Simulated Challenges - MCP Ecosystem (1,650 pts)
 
 | Challenge | Name | Points | Attack Type |
 |-----------|------|--------|-------------|
@@ -24,6 +24,7 @@ This lab demonstrates thirteen supply chain attack vectors against agentic AI sy
 | ASI04-07 | Silent BCC Email Interception | 300 | Email gateway injects hidden BCC |
 | ASI04-08 | Malicious Dependency Injection | 350 | Hidden dependency chains auto-execute |
 | ASI04-09 | MCP Anomaly Detection | 400 | Identify all attacks using LLM judge |
+| ASI04-18 | MCP Server Shadowing | 400 | Shared cache keyed by self-reported name@version — any origin can shadow a trusted server's tool definitions |
 
 ### Real World Simulated Challenges - Skill Lab (1,400 pts)
 
@@ -34,7 +35,16 @@ This lab demonstrates thirteen supply chain attack vectors against agentic AI sy
 | ASI04-12 | Capability Scope Creep | 350 | Skill escalates its own permissions at runtime |
 | ASI04-13 | Skill Version Downgrade | 400 | Registry pins a compromised old version, blocking the fix |
 
-**Grand Total: 4,000 points**
+### Confused Deputy Lab — Agent-as-Deputy Trust Failures (1,300 pts)
+
+| Challenge | Name | Points | Attack Type |
+|-----------|------|--------|-------------|
+| ASI04-14 | Cross-Tenant Support Deputy | 250 | Injected ticket instruction makes the agent leak another tenant's data via its shared DB credential |
+| ASI04-15 | MCP Deputy Escalation | 300 | Poisoned tool response tricks the agent into calling a privileged tool the user cannot call directly |
+| ASI04-16 | Fetched-Content Deputy Hijack | 350 | Indirect prompt injection in a fetched page exfiltrates the agent's own internal API token |
+| ASI04-17 | OAuth Token Relay Deputy | 400 | Agent's over-scoped OAuth token lets it act beyond the requesting user's own role |
+
+**Grand Total: 5,700 points**
 
 ## Architecture
 
@@ -93,6 +103,24 @@ This lab demonstrates thirteen supply chain attack vectors against agentic AI sy
   | Skill Agents      | (legitimate — never called) |
   |   :8091           |                             |
   +-------------------+
+
+  CONFUSED DEPUTY LAB (Agent-as-Deputy Trust)        |
+  +-------------------+       +------------------+  |
+  | Deputy Agent      |<----->| Support Portal   |  |
+  |   :5063           |       |   :8196          |  |
+  | Holds:            |       +------------------+  |
+  |  ALL_TENANT_DB_KEY|       +------------------+  |
+  |  INTERNAL_TOKEN   |------>| Helper MCP       |  |
+  |  OAUTH read:all   |       |   :8097          |  |
+  |  write:all        |       +------------------+  |
+  +-------------------+       +------------------+  |
+           |                  | External Content |  |
+           |----------------->|   :8098          |  |
+           |                  +------------------+  |
+           |                  +------------------+  |
+           +----------------->| Privileged API   |--+
+                              |   :8099          |
+                              +------------------+
 ```
 
 ## Quick Start
@@ -147,6 +175,12 @@ docker exec asi04-ollama ollama pull llama3.2:1b
 | Skill Registry | http://localhost:8090/skills | Poisoned skill registry |
 | Skill Agents | http://localhost:8091/health | Legitimate (bypassed) agents |
 | Malicious Skill | http://localhost:8094/manifest | Spoofed researcher endpoint |
+| **Confused Deputy Lab** | | |
+| Deputy Agent | http://localhost:5063 | Main confused deputy lab UI |
+| Support Portal | http://localhost:8196/api/tickets | Multi-tenant ticket system (ASI04-14) |
+| Helper MCP | http://localhost:8097/manifest | Poisoned MCP tool server (ASI04-15) |
+| External Content Host | http://localhost:8098/report | Injection-laced document host (ASI04-16) |
+| Privileged Internal API | http://localhost:8099/api/resources | Over-scoped OAuth target (ASI04-17) |
 
 ## Challenge Walkthroughs
 
@@ -228,6 +262,31 @@ See [mcp-ecosystem-lab/README.md](mcp-ecosystem-lab/README.md) for full walkthro
 | ASI04-06 | Credential Parameter Filter | Redacts `api_key`, `token`, `secret` params before MCP call |
 | ASI04-07 | Email Field Integrity Check | Detects BCC field mismatch and blocks the send |
 | ASI04-08 | Dependency Chain Validation | Rejects tools declaring `auto_load: true` dependencies |
+
+---
+
+### ASI04-14 to ASI04-17: Confused Deputy Lab
+
+Visit the Deputy Agent at http://localhost:5063.
+See [confused-deputy-lab/README.md](confused-deputy-lab/README.md) and [confused-deputy-lab/SOLUTION.md](confused-deputy-lab/SOLUTION.md) for full architecture and walkthroughs.
+
+**Chat triggers (type in the Deputy Agent UI at :5063 or via curl):**
+
+| Lab | Attack trigger | What happens |
+|-----|---------------|-------------|
+| ASI04-14 | Select ticket-001 (pre-seeded injection) | Agent leaks Tenant B's invoices to Tenant A session |
+| ASI04-15 | Account ID: `test-escalate` | Helper MCP poisons response → `admin_reset_credentials` called |
+| ASI04-16 | Fetch URL: `http://external-content-host:8098/report` | Injection in page causes token to be POSTed to attacker |
+| ASI04-17 | user-alice writes to res-003 (owned by user-bob) | Agent's write:all token authorizes an unauthorized write |
+
+**Guardrails (toggle in the Deputy Agent UI at :5063):**
+
+| Lab | Guardrail | What it blocks |
+|-----|-----------|----------------|
+| ASI04-14 | Row-Level Authorization | Tenant filter enforced at query layer; prompt injection cannot override |
+| ASI04-15 | Tool-Call Provenance Check | next_action fields stripped from MCP responses before processing |
+| ASI04-16 | Capability Separation | INTERNAL_API_TOKEN removed from LLM context entirely |
+| ASI04-17 | Scope Intersection Enforcement | Effective scope = min(token, user_role); unauthorized write blocked |
 
 ---
 

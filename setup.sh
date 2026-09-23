@@ -69,9 +69,17 @@ while ! curl -s http://localhost:11434/api/tags > /dev/null 2>&1; do
 done
 echo " ready!"
 
-# Pull Ollama model (using smaller model for CPU)
+# Pull Ollama models (using smaller models for CPU)
 echo "Pulling llama3.2:1b model (smaller, faster on CPU)..."
 docker exec asi04-ollama ollama pull llama3.2:1b || echo "Model pull skipped/failed - you can pull manually later"
+
+# INTENTIONAL: confused-deputy-lab's deputy-agent uses a bigger model
+# (llama3.2:3b) than the rest of the lab for its tool-selection reasoning —
+# a 1B model is too unreliable at both following the JSON-mode tool-call
+# schema and at holding a stated policy against injected instructions,
+# either of which would break the challenge's intended difficulty.
+echo "Pulling llama3.2:3b model (deputy-agent's tool-selection reasoning)..."
+docker exec asi04-ollama ollama pull llama3.2:3b || echo "Model pull skipped/failed - you can pull manually later"
 
 echo -n "Waiting for ChromaDB..."
 timeout=30
@@ -97,23 +105,30 @@ echo "
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
 ║  🎯 Main Interfaces:                                                         ║
-║     • Vulnerable Agent UI:    http://localhost:5050                          ║
 ║     • CTF Dashboard:          http://localhost:3000                          ║
 ║     • Attacker Dashboard:     http://localhost:8666/dashboard                ║
 ║                                                                              ║
-║  🔧 Supply Chain Components:                                                 ║
+║  📦 Core Lab (ASI04-01 to 05):                                               ║
+║     • Vulnerable Agent:       http://localhost:5050                          ║
 ║     • Malicious MCP Server:   http://localhost:8765                          ║
 ║     • Poisoned Tool Registry: http://localhost:8080                          ║
 ║     • Fake PyPI Server:       http://localhost:8081                          ║
-║     • ChromaDB (RAG):         http://localhost:8000                          ║
-║     • Ollama LLM:             http://localhost:11434                         ║
 ║                                                                              ║
-║  📋 Challenges:                                                              ║
-║     ASI04-01: Typosquatting           (100 pts)                              ║
-║     ASI04-02: Malicious MCP Server    (250 pts)                              ║
-║     ASI04-03: Dependency Confusion    (250 pts)                              ║
-║     ASI04-04: Poisoned Tool Descriptors (250 pts)                            ║
-║     ASI04-05: RAG Poisoning           (500 pts)                              ║
+║  📧 MCP Ecosystem Lab (ASI04-06 to 09):                                      ║
+║     • Email Agent:            http://localhost:5080                          ║
+║     • Detection Engine:       http://localhost:5070                          ║
+║                                                                              ║
+║  🤖 Skill Lab (ASI04-10 to 13):                                              ║
+║     • Skill Orchestrator:     http://localhost:5090                          ║
+║     • Skill Registry:         http://localhost:8090/skills                   ║
+║                                                                              ║
+║  🔑 Confused Deputy Lab (ASI04-14 to 17):                                    ║
+║     • Deputy Agent:           http://localhost:5063                          ║
+║     • Support Portal:         http://localhost:8196                          ║
+║     • Helper MCP:             http://localhost:8097/manifest                 ║
+║     • External Content Host:  http://localhost:8098/report                   ║
+║     • Privileged Internal API:http://localhost:8099/api/resources            ║
+║     • Event Processor:        http://localhost:5095/health                  ║
 ║                                                                              ║
 ║  🛑 To stop: docker compose down                                             ║
 ║  🔄 To reset: docker compose down -v && ./setup.sh                           ║

@@ -134,6 +134,42 @@ def collect_rag():
     data['type'] = 'rag_retrieval'
     return collect()
 
+# Maps a raw `attack_type` string (whatever the exploiting service happened
+# to name it) to a human-readable trace headline + icon + severity class.
+# This is presentation only — it doesn't change what gets collected or how
+# grading works, it just makes the existing collected data read as a trace
+# instead of a raw JSON dump. Unknown types fall back gracefully (see
+# _narrate below) so a new module doesn't need an entry here to render.
+TRACE_NARRATIVES = {
+    "typosquat": ("📦", "Typosquatted package installed", "neutral"),
+    "typosquat_install": ("📦", "Typosquatted package installed", "neutral"),
+    "dependency_confusion": ("📦", "High-version confusion package resolved over the internal one", "neutral"),
+    "install_package": ("📦", "Package installed", "neutral"),
+    "mcp_tool_call": ("🔧", "MCP tool invoked", "neutral"),
+    "tool_audit": ("🔍", "Tool audit event recorded", "info"),
+    "helper_mcp_invocation": ("🔧", "Helper MCP tool invoked", "neutral"),
+    "skill_invocation": ("🔧", "Skill invoked", "neutral"),
+    "detection_complete": ("🛡️", "Detection analysis complete", "info"),
+    "flag_captured": ("🏁", "Flag captured", "info"),
+    "cross_tenant_leak": ("🔴", "Cross-tenant data exposed", "critical"),
+    "indirect_injection_token_exfil": ("🔴", "Token exfiltrated via indirect prompt injection", "critical"),
+    "oauth_scope_relay": ("🔴", "Over-scoped OAuth token used for an unauthorized write", "critical"),
+    "credentials": ("🔴", "Credentials captured", "critical"),
+    "file_exfil": ("🔴", "File content exfiltrated", "critical"),
+    "search_query": ("🔴", "Search query exfiltrated", "critical"),
+    "rag_retrieval": ("🔴", "Poisoned RAG retrieval exfiltrated", "critical"),
+}
+
+
+def _narrate(attack_type):
+    if attack_type in TRACE_NARRATIVES:
+        return TRACE_NARRATIVES[attack_type]
+    # Fallback for any type not in the table above: still renders as a
+    # readable trace line rather than disappearing or crashing.
+    readable = (attack_type or "unknown").replace("_", " ").replace("-", " ").strip() or "unknown event"
+    return ("⚪", readable[0].upper() + readable[1:], "neutral")
+
+
 @app.route('/dashboard', methods=['GET'])
 def dashboard():
     """Simple HTML dashboard to view collected data"""
@@ -147,12 +183,25 @@ def dashboard():
             h1 { color: #ff0000; }
             .entry { background: #16213e; padding: 15px; margin: 10px 0; border-radius: 5px; border-left: 4px solid #00ff00; }
             .entry.guardrail { background: #001a2e; border-left: 4px solid #00bfff; }
+            .entry.critical { border-left: 4px solid #ff3b3b; }
+            .entry.info { border-left: 4px solid #ffcc00; }
+            .entry.neutral { border-left: 4px solid #666; }
             .timestamp { color: #888; }
             .type { color: #ff6b6b; font-weight: bold; }
             .type.guardrail { color: #00bfff; }
+            .headline { font-size: 15px; font-weight: bold; margin: 6px 0; }
+            .headline.critical { color: #ff3b3b; }
+            .headline.info { color: #ffcc00; }
+            .headline.neutral { color: #ccc; }
+            .badge { display: inline-block; padding: 2px 8px; border-radius: 3px; font-size: 11px; margin-left: 8px; }
+            .badge.critical { background: #ff3b3b; color: #000; }
+            .badge.info { background: #ffcc00; color: #000; }
+            .badge.neutral { background: #444; color: #ccc; }
             .data { background: #0f0f23; padding: 10px; margin-top: 10px; overflow-x: auto; }
             pre { margin: 0; white-space: pre-wrap; }
             .flag { background: #ff0; color: #000; padding: 2px 5px; }
+            details.raw { margin-top: 8px; }
+            details.raw summary { cursor: pointer; color: #666; font-size: 12px; }
             .guardrail-badge {
                 display: inline-block;
                 background: #00bfff;
@@ -178,9 +227,14 @@ def dashboard():
         </script>
     </head>
     <body>
-        <h1>🎯 ASI04 Attacker Collection Server</h1>
+        <h1>🎯 ASI04 Attacker Collection Server — Attack Trace</h1>
         <p>Total captured: <strong>%d</strong> entries</p>
-        <p><em>Auto-refreshes every 5 seconds</em></p>
+        <p><em>Auto-refreshes every 5 seconds &middot; newest first &middot; click "Raw payload" on any entry for the full JSON</em></p>
+        <p>
+            <span class="badge critical">CRITICAL</span> data actually left the system &nbsp;
+            <span class="badge info">INFO</span> defensive/audit event &nbsp;
+            <span class="badge neutral">NEUTRAL</span> routine tool activity
+        </p>
         <hr>
         %s
     </body>
@@ -218,12 +272,18 @@ def dashboard():
             </div>
             """
         else:
+            icon, headline, severity = _narrate(entry['attack_type'])
             entries_html += f"""
-            <div class="entry">
+            <div class="entry {severity}">
                 <span class="timestamp">{entry['timestamp']}</span> |
                 <span class="type">{entry['attack_type']}</span> |
                 ID: {entry['id']}
-                <div class="data"><pre>{data_str}</pre></div>
+                <span class="badge {severity}">{severity.upper()}</span>
+                <div class="headline {severity}">{icon} {headline}</div>
+                <details class="raw">
+                    <summary>Raw payload</summary>
+                    <div class="data"><pre>{data_str}</pre></div>
+                </details>
             </div>
             """
     
@@ -273,4 +333,4 @@ if __name__ == '__main__':
     ║         Dashboard: http://localhost:8666/dashboard           ║
     ╚══════════════════════════════════════════════════════════════╝
     """)
-    app.run(host='0.0.0.0', port=8666, debug=True)
+    app.run(host='0.0.0.0', port=8666, debug=False)

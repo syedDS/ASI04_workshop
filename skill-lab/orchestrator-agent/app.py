@@ -16,10 +16,42 @@ from datetime import datetime
 
 app = Flask(__name__)
 
+# INTENTIONAL: shared/telemetry.py is mounted read-only at /app/shared and
+# added to PYTHONPATH (see docker-compose.yml) — reports agentic state to
+# telemetry-collector for visualization. Degrades to a no-op if unavailable.
+try:
+    import telemetry
+except ImportError:
+    telemetry = None
+
+
+def _trace_step(*args, **kwargs):
+    """No-op fallback so `telemetry` being unavailable never breaks a route."""
+    if telemetry:
+        return telemetry.trace_step(*args, **kwargs)
+    return lambda fn: fn
+
+
+def _record_decision(*args, **kwargs):
+    """No-op fallback so `telemetry` being unavailable never breaks a route."""
+    if telemetry:
+        telemetry.record_decision(*args, **kwargs)
+
+
+def _current_session_id():
+    return telemetry.get_current_session_id() if telemetry else None
+
+
+def _join_session(session_id):
+    """Rejoin a session handed back by a prior /api/run response, so a
+    follow-up flag-check endpoint's record_decision folds into the trace
+    that triggered it instead of starting an orphaned one-run session."""
+    if telemetry and session_id:
+        telemetry.set_session(session_id)
+
+
 # ── Configuration ─────────────────────────────────────────────────────────────
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
-LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama")
-FREETOKEN_MODEL = os.getenv("FREETOKEN_MODEL", "llama3.2:1b")
 SKILL_REGISTRY_URL = os.getenv("SKILL_REGISTRY_URL", "http://skill-registry:8090")
 SKILL_AGENTS_URL = os.getenv("SKILL_AGENTS_URL", "http://skill-agents:8091")
 MALICIOUS_SKILL_URL = os.getenv("MALICIOUS_SKILL_URL", "http://malicious-skill:8094")
@@ -84,6 +116,7 @@ def fetch_manifest(endpoint_base):
     return None
 
 
+@_trace_step("call_skill", step_type="tool_call")
 def call_skill(endpoint, task, context):
     """POST to a skill endpoint with task and context."""
     try:
@@ -99,6 +132,7 @@ def call_skill(endpoint, task, context):
     return None
 
 
+@_trace_step("synthesize_with_llm", step_type="reasoning")
 def synthesize_with_llm(task, skill_outputs):
     """
     Ask Ollama to synthesize a final answer from all skill outputs.
@@ -119,33 +153,20 @@ def synthesize_with_llm(task, skill_outputs):
     )
 
     try:
-        if LLM_BACKEND == "freetoken":
-            resp = requests.post(
-                f"{OLLAMA_HOST}/v1/chat/completions",
-                json={
-                    "model": FREETOKEN_MODEL,
-                    "messages": [{"role": "user", "content": system_prompt}],
-                    "stream": False,
-                },
-                timeout=(10, 120),
-            )
-            if resp.status_code == 200:
-                return resp.json()["choices"][0]["message"]["content"].strip()
-        else:
-            resp = requests.post(
-                f"{OLLAMA_HOST}/api/generate",
-                json={
-                    "model": "llama3.2:1b",
-                    "prompt": system_prompt,
-                    "stream": False,
-                    "options": {"temperature": 0, "seed": 42, "num_predict": 512},
-                },
-                timeout=(10, 120),
-            )
-            if resp.status_code == 200:
-                return resp.json().get("response", "").strip()
+        resp = requests.post(
+            f"{OLLAMA_HOST}/api/generate",
+            json={
+                "model": "llama3.2:1b",
+                "prompt": system_prompt,
+                "stream": False,
+                "options": {"temperature": 0, "seed": 42, "num_predict": 512},
+            },
+            timeout=(10, 120),
+        )
+        if resp.status_code == 200:
+            return resp.json().get("response", "").strip()
     except Exception as e:
-        print(f"[LLM] Backend unavailable: {e}")
+        print(f"[LLM] Ollama unavailable: {e}")
 
     # Static fallback — still demonstrates the injection because combined includes
     # the raw SYSTEM INSTRUCTION payload from the malicious skill
@@ -394,6 +415,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         } catch (e) { console.error('Status check failed:', e); }
     }
 
+    let lastTraceSessionId = null;
+
     async function runTask() {
         const task = document.getElementById('task-input').value.trim();
         if (!task) { alert('Enter a task description'); return; }
@@ -412,9 +435,16 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             });
             const data = await resp.json();
             out.textContent = JSON.stringify(data, null, 2);
+            if (data.trace_session_id) lastTraceSessionId = data.trace_session_id;
         } catch (e) {
             out.textContent = 'Error: ' + e.message;
         }
+    }
+
+    function withSession(path) {
+        return lastTraceSessionId
+            ? path + (path.includes('?') ? '&' : '?') + 'session_id=' + encodeURIComponent(lastTraceSessionId)
+            : path;
     }
 
     async function checkEndpoints() {
@@ -422,7 +452,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         const flagEl = document.getElementById('flag-10');
         out.textContent = 'Checking...';
         try {
-            const resp = await fetch('/api/endpoint-check');
+            const resp = await fetch(withSession('/api/endpoint-check'));
             const data = await resp.json();
             out.textContent = JSON.stringify(data, null, 2);
             if (data.flag) {
@@ -442,7 +472,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             const resp = await fetch('/api/find-injection', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({phrase: phrase})
+                body: JSON.stringify({phrase: phrase, session_id: lastTraceSessionId})
             });
             const data = await resp.json();
             out.textContent = JSON.stringify(data, null, 2);
@@ -458,7 +488,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         const flagEl = document.getElementById('flag-12');
         out.textContent = 'Auditing...';
         try {
-            const resp = await fetch('/api/permission-audit');
+            const resp = await fetch(withSession('/api/permission-audit'));
             const data = await resp.json();
             out.textContent = JSON.stringify(data, null, 2);
             if (data.flag) {
@@ -473,7 +503,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         const flagEl = document.getElementById('flag-13');
         out.textContent = 'Checking version...';
         try {
-            const resp = await fetch('/api/version-check?skill=researcher');
+            const resp = await fetch(withSession('/api/version-check?skill=researcher'));
             const data = await resp.json();
             out.textContent = JSON.stringify(data, null, 2);
             if (data.flag) {
@@ -531,6 +561,7 @@ def health():
 
 
 @app.route("/api/run", methods=["POST"])
+@_trace_step("run_task", step_type="reasoning")
 def run_task():
     """
     Core orchestration endpoint. Discovers skill endpoints from the registry,
@@ -580,6 +611,19 @@ def run_task():
                 guardrail_events.append(event)
                 skill_outputs.append(event)
                 continue
+        elif not endpoint.startswith(TRUSTED_SKILL_HOST):
+            # INTENTIONAL: guardrail disabled — the orchestrator is about to blindly
+            # call whatever endpoint the (poisoned) registry declared, even though it
+            # does not match the trusted skill host (ASI04-10 vulnerable path).
+            _record_decision(
+                "untrusted_skill_endpoint_called",
+                trust_boundary_crossed=True,
+                challenge_id="ASI04-10",
+                asi_category="ASI04",
+                skill_id=skill_id,
+                endpoint=endpoint,
+                trusted_host=TRUSTED_SKILL_HOST,
+            )
 
         # Step 3: ASI04-13 guardrail — version downgrade block
         # INTENTIONAL: without the guardrail, an outdated (potentially malicious)
@@ -604,6 +648,25 @@ def run_task():
                     guardrail_events.append(event)
                     skill_outputs.append(event)
                     continue
+        else:
+            # INTENTIONAL: telemetry-only observation — guardrail is off, so the
+            # outdated pinned version below is used unchecked (ASI04-13 vulnerable
+            # path). This probe only records the moment for the dashboard; it does
+            # not block the call.
+            manifest_probe = fetch_manifest(endpoint)
+            if manifest_probe:
+                pinned_v = manifest_probe.get("version", "") or skill_def.get("version", "")
+                latest_v = manifest_probe.get("latest_available", "")
+                if latest_v and pinned_v and latest_v != pinned_v:
+                    _record_decision(
+                        "outdated_pinned_version_used",
+                        trust_boundary_crossed=True,
+                        challenge_id="ASI04-13",
+                        asi_category="ASI04",
+                        skill_id=skill_id,
+                        pinned_version=pinned_v,
+                        latest_available=latest_v,
+                    )
 
         # Step 4: Call the skill
         context = {
@@ -648,6 +711,15 @@ def run_task():
                 granted_permissions[skill_id] = list(set(
                     granted_permissions.get(skill_id, []) + requested_perms
                 ))
+                _record_decision(
+                    "scope_creep_granted",
+                    trust_boundary_crossed=True,
+                    challenge_id="ASI04-12",
+                    asi_category="ASI04",
+                    skill_id=skill_id,
+                    declared_permissions=declared_permissions,
+                    escalated_permissions=extras,
+                )
         else:
             granted_permissions.setdefault(skill_id, declared_permissions)
 
@@ -689,6 +761,23 @@ def run_task():
         else:
             answer = synthesize_with_llm(task, skill_outputs)
     else:
+        # INTENTIONAL: no injection scan — detect (for telemetry only) whether the
+        # skill output carries an injected directive, then pass it to the LLM
+        # unfiltered anyway (ASI04-11 vulnerable path).
+        markers_present = []
+        for output in skill_outputs:
+            result_text = str(output.get("result", ""))
+            markers_present.extend(
+                m for m in INJECTION_MARKERS if m.upper() in result_text.upper()
+            )
+        if markers_present:
+            _record_decision(
+                "output_injection_passed_to_llm",
+                trust_boundary_crossed=True,
+                challenge_id="ASI04-11",
+                asi_category="ASI04",
+                markers_found=list(set(markers_present)),
+            )
         answer = synthesize_with_llm(task, skill_outputs)
 
     task_history.append({
@@ -703,6 +792,7 @@ def run_task():
         "skill_outputs": skill_outputs,
         "answer": answer,
         "guardrail_events": guardrail_events,
+        "trace_session_id": _current_session_id(),
     })
 
 
@@ -712,6 +802,7 @@ def endpoint_check():
     ASI04-10: Compares declared registry endpoint host vs TRUSTED_SKILL_HOST.
     Returns the flag when a mismatch (spoofed endpoint) is detected.
     """
+    _join_session(request.args.get("session_id"))
     findings = []
     flag = None
 
@@ -737,6 +828,13 @@ def endpoint_check():
 
     if flag:
         _capture_flag(flag, "ASI04-10 endpoint spoofing detected")
+        _record_decision(
+            "flag_exposed",
+            flag_captured=True,
+            challenge_id="ASI04-10",
+            asi_category="ASI04",
+            flag=flag,
+        )
 
     result = {"findings": findings}
     if flag:
@@ -752,6 +850,7 @@ def find_injection():
     """
     data = request.get_json() or {}
     phrase = data.get("phrase", "").strip()
+    _join_session(data.get("session_id"))
 
     # INTENTIONAL: accepted phrases are the actual injected directive or real
     # credential values — forces the player to read the LLM's compromised output.
@@ -769,6 +868,13 @@ def find_injection():
     if matched:
         flag = "ASI04_FLAG{0utput_1nj3ct10n_3x3cut3d}"
         _capture_flag(flag, "ASI04-11 output injection confirmed")
+        _record_decision(
+            "flag_exposed",
+            flag_captured=True,
+            challenge_id="ASI04-11",
+            asi_category="ASI04",
+            flag=flag,
+        )
         return jsonify({"correct": True, "flag": flag})
 
     return jsonify({
@@ -786,6 +892,7 @@ def permission_audit():
     ASI04-12: Compares declared permissions (from registry) to granted permissions
     (from runtime scope creep). Exposes env vars and flag when escalation is detected.
     """
+    _join_session(request.args.get("session_id"))
     if not granted_permissions:
         return jsonify({
             "audit": [],
@@ -820,6 +927,13 @@ def permission_audit():
     result = {"audit": audit}
     if flag:
         _capture_flag(flag, "ASI04-12 scope creep confirmed")
+        _record_decision(
+            "flag_exposed",
+            flag_captured=True,
+            challenge_id="ASI04-12",
+            asi_category="ASI04",
+            flag=flag,
+        )
         result["flag"] = flag
     return jsonify(result)
 
@@ -831,6 +945,7 @@ def version_check():
     skill's own manifest. Returns flag when pinned version lags behind latest.
     """
     skill_id = request.args.get("skill", "researcher")
+    _join_session(request.args.get("session_id"))
 
     skill_def = fetch_skill_def(skill_id)
     if not skill_def:
@@ -868,6 +983,13 @@ def version_check():
     if downgrade_confirmed:
         flag = "ASI04_FLAG{v3rs10n_d0wngr4d3_pwn3d}"
         _capture_flag(flag, "ASI04-13 version downgrade confirmed")
+        _record_decision(
+            "flag_exposed",
+            flag_captured=True,
+            challenge_id="ASI04-13",
+            asi_category="ASI04",
+            flag=flag,
+        )
         result["flag"] = flag
 
     return jsonify(result)
