@@ -1,7 +1,25 @@
-# ── Solutions & Instructor-Only Files ─────────────────────────────────────────
+# ── Solutions & Instructor-Only Files (never for participants) ────────────────
+# Unanchored names match at ANY depth, so these cover the repo root AND every
+# module (skill-lab/, mcp-ecosystem-lab/, confused-deputy-lab/, ...). Both
+# cases are listed so this holds on case-sensitive filesystems too.
 SOLUTION.md
+solution.md
+Solution.md
 NEGATIVE-TESTS.md
-mcp-ecosystem/mcp-postmark-sim/solution.md
+
+# Facilitator / instructor-only operational docs
+FACILITATOR_RUNBOOK.md
+
+# Internal planning & infra notes (not needed to run the lab)
+aws-deployment-plan.md
+infrastructure.md
+
+# Accidental duplicates from re-downloads (e.g. "README (1).md")
+* (1).md
+* (2).md
+
+# Stray screenshots / scratch images committed by mistake
+1788951368726.jpg
 
 # Developer scratch / planning notes (never for participants)
 issues.txt
@@ -13,6 +31,7 @@ page_test.html
 _UL
 "Defcon demo lab submission.txt"
 Defcon demo lab submission.txt
+SOLUTION.md
 
 # ── Secrets & Credentials ──────────────────────────────────────────────────────
 .env
@@ -101,3 +120,6 @@ CLAUDE.md
 memory/
 ss/
 SOLUTION.md
+
+
+aws-deploy/
