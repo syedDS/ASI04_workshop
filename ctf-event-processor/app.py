@@ -16,6 +16,8 @@ but no longer carries a flag value in that traffic.
 """
 
 import glob
+import hashlib
+import hmac
 import json
 import os
 import sqlite3
@@ -39,6 +41,22 @@ OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
 LLM_JUDGE_MODEL = os.getenv("LLM_JUDGE_MODEL", "llama3.2:1b")
 DETECTORS_DIR = os.getenv("DETECTORS_DIR", "/app/detectors")
 DB_PATH = os.getenv("DB_PATH", "/app/data/ctf.db")
+
+# Per-service HMAC keys for the signed event ingest, as "svc1:key1,svc2:key2".
+# Publishing services (deputy-agent, detection-engine, email-agent, rugpull-mcp)
+# sign events with their own CTF_EVENT_HMAC_KEY; the processor is the only
+# writer to the Redis stream, so an unsigned/forged POST cannot mint a solve.
+EVENT_HMAC_KEYS = {}
+for _pair in os.getenv("CTF_EVENT_HMAC_KEYS", "").split(","):
+    if ":" in _pair:
+        _svc, _key = _pair.split(":", 1)
+        if _svc.strip():
+            EVENT_HMAC_KEYS[_svc.strip()] = _key.strip()
+
+# Ingest signature posture (new control, CONTROL_MODE=off|monitor|enforce).
+# Default off accepts every ingest (behaves like the pre-isolation lab);
+# monitor accepts but logs bad/unsigned events; enforce rejects them.
+INGEST_MODE = os.getenv("CONTROL_MODE", "off").lower()
 
 STREAM_NAME = "ctf:events"
 GROUP_NAME = "ctf-event-processor"
@@ -269,9 +287,48 @@ def consume_loop():
 
 # ── Flask routes ─────────────────────────────────────────────────────────────
 
+@app.route("/ingest", methods=["POST"])
+def ingest():
+    """Signed event ingest - the only cross-zone entry point into the grading
+    plane. Publishing services POST an HMAC-signed event here instead of
+    writing to Redis directly (Redis is mgmt-only). On a valid signature the
+    event is appended to the Redis stream and graded by the normal consumer
+    path. CONTROL_MODE governs enforcement: off=accept all, monitor=log bad
+    events but accept, enforce=reject unsigned/wrongly-signed."""
+    raw = request.get_data()
+    service = request.headers.get("X-CTF-Service", "")
+    signature = request.headers.get("X-CTF-Signature", "")
+    key = EVENT_HMAC_KEYS.get(service)
+    expected = (
+        hmac.new(key.encode(), raw, hashlib.sha256).hexdigest() if key else ""
+    )
+    valid = bool(key) and bool(signature) and hmac.compare_digest(expected, signature)
+
+    if not valid:
+        reason = "unknown-service" if not key else ("unsigned" if not signature else "bad-signature")
+        if INGEST_MODE == "enforce":
+            print(f"[ctf-event-processor] REJECT ingest service={service!r} reason={reason}", flush=True)
+            return jsonify({"error": "rejected", "reason": reason}), 401
+        if INGEST_MODE == "monitor":
+            print(f"[ctf-event-processor] WARN ingest service={service!r} reason={reason} (accepted; monitor)", flush=True)
+
+    try:
+        event = json.loads(raw)
+    except Exception:
+        return jsonify({"error": "bad-json"}), 400
+
+    # A valid key must not sign for a different service identity.
+    if valid and event.get("service") != service and INGEST_MODE == "enforce":
+        print(f"[ctf-event-processor] REJECT ingest service-mismatch header={service!r} body={event.get('service')!r}", flush=True)
+        return jsonify({"error": "rejected", "reason": "service-mismatch"}), 401
+
+    _redis_client.xadd(STREAM_NAME, {"data": json.dumps(event)})
+    return jsonify({"event_id": event.get("event_id", "")}), 202
+
+
 @app.route("/health")
 def health():
-    return jsonify({"status": "ok", "detectors_loaded": len(DETECTORS)})
+    return jsonify({"status": "ok", "detectors_loaded": len(DETECTORS), "ingest_mode": INGEST_MODE})
 
 
 @app.route("/api/solves")

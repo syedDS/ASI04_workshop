@@ -8,7 +8,7 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 - Outbound targets are compose service names on the lab network. `attacker` = `attacker-server:8666/collect` (shared exfil sink).
 - `Zone` is the network-segmentation class used by the egress-proxy phase: `external` (attacker-controlled / untrusted), `agents` (LLM-backed), `tools` (internal trusted + Ollama/ChromaDB), `mgmt` (state/grading), `obs` (observability).
 - All secrets are fake, non-functional CTF test values (see `CLAUDE.md`).
-- Shared helpers live in `shared/`: `telemetry.py` (`trace_step` -> telemetry-collector:5099/runs) and `ctf_events.py` (`EventPublisher` -> redis). Mounted read-only at `/app/shared`.
+- Shared helpers live in `shared/`: `telemetry.py` (`trace_step` -> telemetry-collector:5099/runs) and `ctf_events.py` (`EventPublisher` -> HMAC-signed POST to ctf-event-processor:5095/ingest; the processor is the only writer to Redis). Mounted read-only at `/app/shared`.
 - `challenges/` is an empty scaffold dir (created by `setup.sh`); each module's solve path is served by its own agent (see **Solve paths**).
 - **Fake PyPI (:8081)** lives in `./legitimate-packages` (container `fake-pypi`). **Detection Engine (:5070)** lives in `./mcp-ecosystem-lab/detection-engine` (container `mcp-detection-engine`).
 
@@ -52,8 +52,9 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 
 ## Notes
 
-- 28 containers (27 long-running + one-shot `rag-poisoner`).
-- The 5 `agents`-zone containers are the only LLM-backed services; in the egress-proxy phase they reach `external` hosts via the proxy (HTTP_PROXY) and `tools`/`mgmt`/`obs` hosts directly (NO_PROXY).
+- 28 containers (27 long-running + one-shot `rag-poisoner`) + `egress-proxy` (control-plane).
+- The 5 `agents`-zone containers are the only LLM-backed services; they reach `external` hosts via the egress proxy (HTTP_PROXY) and `tools`/`obs` hosts directly (NO_PROXY). They are NOT on `mgmt`: Redis is unreachable from agents, and they submit events only to the processor's signed `/ingest`.
+- Grading plane on `mgmt`: `redis` (mgmt-only), `ctf-event-processor` (mgmt+tools+`agents` so agents can reach `/ingest`), `ctf-dashboard` (mgmt, +obs/external for its reads). Events are HMAC-signed per service (`CTF_EVENT_HMAC_KEY`); the processor runs `CONTROL_MODE=enforce` and rejects unsigned/forged events.
 - `privileged-internal-api` and `ctf-dashboard` are not agents but still call an `external` host (attacker-server); they are multi-homed onto `external` rather than proxied.
-- `rugpull-mcp` is `external` but also needs `redis`/`ctf-event-processor` (`mgmt`), so it is multi-homed onto `mgmt`.
+- `rugpull-mcp` is `external` but also publishes events, so it is multi-homed onto `mgmt` to reach the processor.
 - Modules 14-17 (deputy) and 21 (autonomous) need `llama3.2:3b`; all else runs on `llama3.2:1b`.

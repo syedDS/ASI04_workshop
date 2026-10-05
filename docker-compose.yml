@@ -180,7 +180,6 @@ services:
     networks:
       - agents
       - tools
-      - mgmt
       - obs
 
   # ==========================================================================
@@ -316,6 +315,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CTF_EVENT_PROCESSOR_URL=http://ctf-event-processor:5095
       - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-rugpull-mcp-004
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -366,6 +366,7 @@ services:
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=email-agent
       - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-email-agent-003
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
@@ -387,7 +388,6 @@ services:
     networks:
       - agents
       - tools
-      - mgmt
       - obs
 
   # Detection Engine (LLM Judge for anomaly detection)
@@ -414,6 +414,7 @@ services:
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=detection-engine
       - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-detection-engine-002
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
@@ -434,7 +435,6 @@ services:
     networks:
       - agents
       - tools
-      - mgmt
       - obs
 
   # ==========================================================================
@@ -620,6 +620,7 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CTF_SESSION_ID=default
       - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-deputy-agent-001
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
@@ -650,7 +651,6 @@ services:
     networks:
       - agents
       - tools
-      - mgmt
       - obs
 
   # ==========================================================================
@@ -677,6 +677,8 @@ services:
       # INTENTIONAL: fake/non-functional HMAC key (see flags.py) — only this
       # service ever mints a flag value, so only it needs this.
       - FLAG_SECRET=ctf-fake-flag-hmac-secret-e04
+      - CONTROL_MODE=enforce
+      - CTF_EVENT_HMAC_KEYS=deputy-agent:ctf-fake-hmac-deputy-agent-001,detection-engine:ctf-fake-hmac-detection-engine-002,email-agent:ctf-fake-hmac-email-agent-003,rugpull-mcp:ctf-fake-hmac-rugpull-mcp-004
     volumes:
       - ./ctf-event-processor/detectors:/app/detectors:ro
       - ctf-solves-data:/app/data
@@ -686,6 +688,7 @@ services:
     networks:
       - mgmt
       - tools
+      - agents
 
   # ==========================================================================
   # TELEMETRY COLLECTOR - agentic-state tracing for the 5 LLM-backed agents.

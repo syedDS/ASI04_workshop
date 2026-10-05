@@ -161,6 +161,51 @@ else
 fi
 
 # ----------------------------------------------------------------------------
+# 4. mgmt isolation + signed-ingest controls
+# ----------------------------------------------------------------------------
+echo "== mgmt isolation / signed ingest =="
+
+# (a) A forged (unsigned) solve POSTed from an agent container is rejected.
+#     vulnerable-agent can reach the processor's ingest (agents zone) but has
+#     no HMAC key, so CONTROL_MODE=enforce must reject it with 401.
+forge=$(docker exec asi04-vulnerable-agent python -c "
+import json, urllib.request, urllib.error
+body = json.dumps({'schema_version':1,'event_id':'forged','module':'confused-deputy-lab',
+  'challenge_id':'ASI04-14','service':'deputy-agent','session_id':'smoke-forge',
+  'action':'cross_tenant_leak','payload':{}}).encode()
+req = urllib.request.Request('http://ctf-event-processor:5095/ingest', data=body,
+  headers={'Content-Type':'application/json','X-CTF-Service':'deputy-agent'})
+try:
+    urllib.request.urlopen(req, timeout=8); print('ACCEPTED')
+except urllib.error.HTTPError as e: print('HTTP', e.code)
+except Exception as e: print('ERR', type(e).__name__)
+" 2>/dev/null)
+if echo "$forge" | grep -qE "HTTP 40[13]"; then
+  ok "forged solve from vulnerable-agent rejected ($forge)"
+else
+  bad "forged solve from vulnerable-agent NOT rejected ($forge)"
+fi
+# Confirm the forged session never produced a solve server-side.
+if body "http://localhost:5095/api/solves?session_id=smoke-forge" | grep -q 'ASI04-14'; then
+  bad "forged solve was graded (should not happen)"
+else
+  ok "no solve recorded for forged session"
+fi
+
+# (b) Redis is unreachable from an agent container (mgmt is isolated).
+rconn=$(docker exec asi04-vulnerable-agent python -c "
+import socket
+try:
+    socket.create_connection(('redis',6379), timeout=5); print('REACHABLE')
+except Exception: print('UNREACHABLE')
+" 2>/dev/null)
+if echo "$rconn" | grep -q UNREACHABLE; then
+  ok "redis unreachable from vulnerable-agent"
+else
+  bad "redis REACHABLE from vulnerable-agent ($rconn)"
+fi
+
+# ----------------------------------------------------------------------------
 echo "========================================"
 echo "RESULT: $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

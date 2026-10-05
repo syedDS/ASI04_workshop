@@ -8,4 +8,13 @@
 - New service `egress-proxy` (internal only, port 3128, not host-published). No host ports changed.
 - VERIFIED (2026-10-05): `scripts/smoke.sh --no-up` = 32 passed, 0 failed, 0 skipped. All 28 services healthy; all 4 module solve paths pass through the proxy. egress-proxy logs confirm 12 external hosts brokered (agent->external only via proxy).
 - smoke.sh fix (unrelated to networking): ChromaDB `latest` image dropped `/api/v1/heartbeat` (returns 410); health probe now tries `/api/v2` then falls back to `/api/v1`.
-- No host ports changed; egress-proxy is internal-only (3128). Backup of pre-change compose at `docker-compose.yml.bak`.
+- No host ports changed; egress-proxy is internal-only (3128).
+
+## Phase: mgmt isolation + signed event ingest (2026-10-05)
+
+- Grading plane consolidated on `mgmt`: removed `mgmt` from the 4 agent containers (vulnerable-agent, email-agent, detection-engine, deputy-agent); added `agents` to ctf-event-processor so only its `/ingest` is reachable from agents. Redis is now mgmt-only.
+- `shared/ctf_events.py`: `EventPublisher` no longer writes Redis directly - it HMAC-signs each event with a per-service key (`CTF_EVENT_HMAC_KEY`) and POSTs to `ctf-event-processor:5095/ingest`. The processor (only Redis writer) verifies and appends to the stream.
+- Added processor `/ingest` route + per-service key map (`CTF_EVENT_HMAC_KEYS`) + `CONTROL_MODE` (off|monitor|enforce; code default off, compose sets `enforce`). Keys added to the 4 publishers (deputy-agent, detection-engine, email-agent, rugpull-mcp).
+- smoke.sh: added checks that a forged solve from vulnerable-agent is rejected (401, no solve recorded) and that Redis is unreachable from agents.
+- VERIFIED: `scripts/smoke.sh --no-up` = 35 passed, 0 failed, 0 skipped (incl. all 4 solve paths through the signed ingest + both new isolation checks).
+- No host ports changed; no service code changed beyond the shared helper and the processor.
