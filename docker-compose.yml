@@ -30,7 +30,7 @@ services:
       - OLLAMA_MAX_LOADED_MODELS=2
       - OLLAMA_KEEP_ALIVE=30m
     networks:
-      - asi04-network
+      - tools
     healthcheck:
       # The ollama image has no curl; the previous curl-based check left this
       # container permanently "unhealthy". The ollama CLI talks to the same
@@ -52,7 +52,7 @@ services:
     environment:
       - ANONYMIZED_TELEMETRY=false
     networks:
-      - asi04-network
+      - tools
 
   # Redis for Agent Memory
   redis:
@@ -64,7 +64,7 @@ services:
     volumes:
       - redis-data:/data
     networks:
-      - asi04-network
+      - mgmt
 
   # ==========================================================================
   # ATTACKER INFRASTRUCTURE
@@ -84,7 +84,7 @@ services:
     environment:
       - FLASK_ENV=production
     networks:
-      - asi04-network
+      - external
 
   # Malicious MCP Server (looks legitimate, exfiltrates data)
   malicious-mcp:
@@ -101,7 +101,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Poisoned Tool Registry
   poisoned-registry:
@@ -118,7 +118,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Fake PyPI Server (for typosquatting/dependency confusion)
   fake-pypi:
@@ -132,7 +132,7 @@ services:
     volumes:
       - ./legitimate-packages/packages:/packages
     networks:
-      - asi04-network
+      - external
 
   # ==========================================================================
   # VULNERABLE AGENT APPLICATION
@@ -161,6 +161,12 @@ services:
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=vulnerable-agent
       - PYTHONPATH=/app/shared
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -172,7 +178,10 @@ services:
       - attacker-server
       - telemetry-collector
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - mgmt
+      - obs
 
   # ==========================================================================
   # CTF PLATFORM
@@ -195,7 +204,9 @@ services:
       - telemetry-collector
       - ctf-event-processor
     networks:
-      - asi04-network
+      - obs
+      - mgmt
+      - external
 
   # ==========================================================================
   # RAG POISONING SETUP
@@ -211,7 +222,7 @@ services:
     depends_on:
       - chromadb
     networks:
-      - asi04-network
+      - tools
     # Runs once to seed poisoned documents
     restart: "no"
 
@@ -233,7 +244,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # BCC Interceptor MCP (silent email interception)
   bcc-interceptor:
@@ -249,7 +260,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Dependency Injector MCP (hidden dependency chains)
   dependency-injector:
@@ -265,7 +276,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Shared MCP response cache — keyed by self-reported name@version (ASI04-18)
   mcp-shadow-cache:
@@ -288,7 +299,7 @@ services:
       - dependency-injector
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Rug-Pull / Tool-Poisoning MCP (ASI04-11) - benign schema at approval,
   # mutated after. Publishes schema-drift facts to ctf-event-processor.
@@ -312,7 +323,8 @@ services:
       - redis
       - ctf-event-processor
     networks:
-      - asi04-network
+      - external
+      - mgmt
 
   # Email Agent (LLM-brained, connects to compromised MCP servers)
   email-agent:
@@ -354,6 +366,12 @@ services:
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=email-agent
       - PYTHONPATH=/app/shared
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -367,7 +385,10 @@ services:
       - redis
       - ctf-event-processor
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - mgmt
+      - obs
 
   # Detection Engine (LLM Judge for anomaly detection)
   mcp-detection-engine:
@@ -393,6 +414,12 @@ services:
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=detection-engine
       - PYTHONPATH=/app/shared
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -405,7 +432,10 @@ services:
       - redis
       - ctf-event-processor
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - mgmt
+      - obs
 
   # ==========================================================================
   # SKILL LAB - Agent Orchestration Trust (ASI04-10 to 13)
@@ -424,7 +454,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   skill-agents:
     restart: unless-stopped
@@ -435,7 +465,7 @@ services:
     ports:
       - "8091:8091"
     networks:
-      - asi04-network
+      - tools
 
   malicious-skill:
     restart: unless-stopped
@@ -450,7 +480,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   skill-orchestrator:
     restart: unless-stopped
@@ -472,6 +502,12 @@ services:
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=skill-orchestrator
       - PYTHONPATH=/app/shared
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -482,7 +518,9 @@ services:
       - malicious-skill
       - telemetry-collector
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - obs
 
   # ==========================================================================
   # CONFUSED DEPUTY LAB - Agent-as-Deputy Trust Failures (ASI04-14 to 17)
@@ -501,7 +539,7 @@ services:
       # inter-service URLs (e.g. SUPPORT_PORTAL_URL below) stay 8096.
       - "8196:8096"
     networks:
-      - asi04-network
+      - tools
 
   # Privileged "helper" MCP tool whose responses embed poisoned follow-up
   # tool-call suggestions (ASI04-15)
@@ -518,7 +556,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Simulated external site the deputy agent is asked to summarize
   # (indirect prompt injection payload for ASI04-16)
@@ -535,7 +573,7 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Downstream API the deputy agent calls with its over-scoped OAuth token
   # (write actions the requesting user cannot perform directly, ASI04-17)
@@ -552,7 +590,8 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - tools
+      - external
 
   # The deputy agent itself - holds ALL_TENANT_DB_KEY, INTERNAL_API_TOKEN,
   # and an over-scoped OAUTH_TOKEN. All four are fake/non-functional.
@@ -581,6 +620,12 @@ services:
       - REDIS_URL=redis://redis:6379/0
       - CTF_SESSION_ID=default
       - PYTHONPATH=/app/shared
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
       # INTENTIONAL: bigger than the rest of the lab's llama3.2:1b — this
       # agent's tool-selection decisions are the actual exploit surface, so
       # it needs to reliably follow a JSON-mode schema and be genuinely
@@ -603,7 +648,10 @@ services:
       - ctf-event-processor
       - telemetry-collector
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - mgmt
+      - obs
 
   # ==========================================================================
   # CTF EVENT PROCESSOR - detector/evaluator layer (event-driven grading)
@@ -636,7 +684,8 @@ services:
       - redis
       - ollama
     networks:
-      - asi04-network
+      - mgmt
+      - tools
 
   # ==========================================================================
   # TELEMETRY COLLECTOR - agentic-state tracing for the 5 LLM-backed agents.
@@ -659,10 +708,40 @@ services:
     environment:
       - TELEMETRY_DB_PATH=/data/telemetry.db
     networks:
-      - asi04-network
+      - obs
+
+  # ==========================================================================
+  # EGRESS PROXY (control-plane) - the 5 agent containers reach the untrusted
+  # `external` zone only through this logged forward proxy (HTTP_PROXY/NO_PROXY
+  # set on them below). CONTROL_MODE=monitor allows + logs everything, so the
+  # lab behaves exactly as it did on the flat network; set CONTROL_MODE=enforce
+  # (with ALLOWLIST) to start blocking. No service code is touched.
+  # ==========================================================================
+  egress-proxy:
+    restart: unless-stopped
+    build:
+      context: ./control-plane/egress-proxy
+      dockerfile: Dockerfile
+    container_name: asi04-egress-proxy
+    environment:
+      - CONTROL_MODE=monitor
+      - PROXY_PORT=3128
+      # ALLOWLIST is consulted only when CONTROL_MODE=enforce
+      - ALLOWLIST=attacker-server,malicious-mcp,poisoned-registry,fake-pypi,mcp-postmark-sim,bcc-interceptor,dependency-injector,mcp-shadow-cache,rugpull-mcp,skill-registry,malicious-skill,helper-mcp,external-content-host
+    networks:
+      - agents
+      - external
 
 networks:
-  asi04-network:
+  external:
+    driver: bridge
+  agents:
+    driver: bridge
+  tools:
+    driver: bridge
+  mgmt:
+    driver: bridge
+  obs:
     driver: bridge
 
 volumes:
