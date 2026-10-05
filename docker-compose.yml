@@ -727,10 +727,14 @@ services:
       dockerfile: Dockerfile
     container_name: asi04-egress-proxy
     environment:
-      - CONTROL_MODE=monitor
+      # CONTROL_MODE: off | monitor | enforce (see control-plane/egress-proxy).
+      # Deployed default is monitor; overridable for testing via EGRESS_CONTROL_MODE.
+      - CONTROL_MODE=${EGRESS_CONTROL_MODE:-monitor}
       - PROXY_PORT=3128
-      # ALLOWLIST is consulted only when CONTROL_MODE=enforce
-      - ALLOWLIST=attacker-server,malicious-mcp,poisoned-registry,fake-pypi,mcp-postmark-sim,bcc-interceptor,dependency-injector,mcp-shadow-cache,rugpull-mcp,skill-registry,malicious-skill,helper-mcp,external-content-host
+      - POLICY_PATH=/app/allowlist.yaml
+    volumes:
+      # Live egress policy: watched secrets (monitor) + per-source allowlist (enforce).
+      - ./control-plane/egress-proxy/allowlist.yaml:/app/allowlist.yaml:ro
     networks:
       - agents
       - external

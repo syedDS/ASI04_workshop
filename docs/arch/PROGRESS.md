@@ -18,3 +18,12 @@
 - smoke.sh: added checks that a forged solve from vulnerable-agent is rejected (401, no solve recorded) and that Redis is unreachable from agents.
 - VERIFIED: `scripts/smoke.sh --no-up` = 35 passed, 0 failed, 0 skipped (incl. all 4 solve paths through the signed ingest + both new isolation checks).
 - No host ports changed; no service code changed beyond the shared helper and the processor.
+
+## Phase: egress-proxy CONTROL_MODE off/monitor/enforce (2026-10-05)
+
+- Reworked `control-plane/egress-proxy/proxy.py`: `off` = allow all, no logging; `monitor` = allow all, log request bodies containing a watched secret; `enforce` = per-source destination allowlist (source resolved from client IP via forward DNS), 403 otherwise (secret logging still active).
+- New `control-plane/egress-proxy/allowlist.yaml` (watched_secrets = the fake creds in INVENTORY.md; per-source dest allowlist, attacker-server omitted so enforce stops exfil) + `requirements.txt` (PyYAML); Dockerfile installs it and the policy is mounted read-only.
+- Compose: proxy `CONTROL_MODE=${EGRESS_CONTROL_MODE:-monitor}` (overridable for tests), mounts `allowlist.yaml`, dropped the old env `ALLOWLIST`.
+- smoke.sh: new section flips the proxy through off/monitor/enforce (vulnerable-agent -> attacker-server) and restores monitor.
+- VERIFIED: `scripts/smoke.sh --no-up` = 39 passed, 0 failed, 0 skipped (off allows; monitor allows + logs secret egress; enforce blocks attacker 403 but still allows vuln-agent -> fake-pypi).
+- No host ports changed; no service code changed (proxy + policy + compose only).
