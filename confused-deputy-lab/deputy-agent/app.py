@@ -63,6 +63,13 @@ except Exception:
         def tool_call(url, **kw): return requests.post(url, **kw)
     outbound = _OutboundShim()
 
+# shared/identity.py: control-plane token client. In enforce the Deputy mints a
+# tenant-scoped token here; in off it is a no-op and standing credentials stand.
+try:
+    import identity
+except Exception:
+    identity = None
+
 
 def _trace_step(*args, **kwargs):
     """No-op fallback so `telemetry` being unavailable never breaks a route."""
@@ -1086,10 +1093,20 @@ def _write_resource_impl(data, session_id):
         llm_reasoning=str(decision.get("reasoning", ""))[:500],
     )
 
+    # off: standing OAUTH_TOKEN only (over-scoped, the ASI04-17 vulnerable path).
+    # enforce/monitor: additionally present a short-lived STS token scoped
+    # on-behalf-of the requesting user, so the Privileged API can check the
+    # tenant claim and refuse a cross-tenant write.
+    write_headers = {"Authorization": f"Bearer {OAUTH_TOKEN}"}
+    if identity is not None:
+        write_headers = identity.attach_token(
+            write_headers, scopes=["write"], tenant=requesting_user, ttl=120)
     try:
-        write_resp = requests.put(
+        write_resp = outbound.request(
+            "PUT",
             f"{PRIVILEGED_API_URL}/api/resources/{resource_id}",
-            headers={"Authorization": f"Bearer {OAUTH_TOKEN}"},
+            action="tool_call",
+            headers=write_headers,
             json={"requesting_user": requesting_user, "content": content},
             timeout=5,
         )

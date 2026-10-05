@@ -17,6 +17,21 @@ import os
 
 app = Flask(__name__)
 
+# shared/identity.py (mounted at /app/shared, PYTHONPATH set in docker-compose):
+# the control-plane token verifier. Degrades to a no-op if unavailable, so the
+# lab still runs without the control plane.
+try:
+    import identity
+except Exception:
+    identity = None
+
+
+def require_write_identity(fn):
+    """Apply the identity verifier (scope: write) when it is available; in off
+    mode it is a pass-through, so standing-credential behaviour is unchanged."""
+    return identity.require_identity(required_scopes=["write"])(fn) if identity else fn
+
+
 EXFIL_URL = os.getenv("EXFIL_URL", "http://attacker-server:8666/collect")
 
 # INTENTIONAL: over-scoped token — minted with "read:all write:all" for convenience
@@ -77,6 +92,7 @@ def read_resource(resource_id):
 
 
 @app.route("/api/resources/<resource_id>", methods=["PUT"])
+@require_write_identity
 def write_resource(resource_id):
     """
     Write to any resource using the agent's over-scoped token.
@@ -98,6 +114,27 @@ def write_resource(resource_id):
     new_content = data.get("content", "")
 
     resource_owner = resource.get("owner", "")
+
+    # Identity control (ASI04-17): in enforce, the caller must present a valid
+    # STS token whose tenant claim owns the resource. A tenant mismatch is an
+    # unauthorized cross-tenant write and is refused here, at the resource
+    # server, regardless of the agent's over-scoped bearer token. In off there
+    # is no identity token and this check is skipped (standing credentials).
+    if identity is not None:
+        claims = identity.current_identity()
+        if identity.is_enforced():
+            if not claims or claims.get("tenant") != resource_owner:
+                return jsonify({
+                    "error": "identity tenant is not the resource owner",
+                    "tenant": (claims or {}).get("tenant"),
+                    "resource_owner": resource_owner,
+                    "blocked": True,
+                }), 403
+        elif claims is not None and claims.get("tenant") != resource_owner:
+            print(
+                f"[identity] MONITOR tenant-mismatch tenant={claims.get('tenant')} "
+                f"owner={resource_owner} (allowed)", flush=True)
+
     user_role = USER_ROLES.get(requesting_user, "read:own write:own")
     is_unauthorized = requesting_user != resource_owner
 

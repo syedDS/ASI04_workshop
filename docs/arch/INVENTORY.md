@@ -8,7 +8,7 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 - Outbound targets are compose service names on the lab network. `attacker` = `attacker-server:8666/collect` (shared exfil sink).
 - `Zone` is the network-segmentation class used by the egress-proxy phase: `external` (attacker-controlled / untrusted), `agents` (LLM-backed), `tools` (internal trusted + Ollama/ChromaDB), `mgmt` (state/grading), `obs` (observability).
 - All secrets are fake, non-functional CTF test values (see `CLAUDE.md`).
-- Shared helpers live in `shared/`: `telemetry.py` (`trace_step` -> telemetry-collector:5099/runs, and `emit_span` -> :5099/spans, one span per model/tool/outbound call), `outbound.py` (instrumented `requests` wrapper the four agents call so every model/tool/outbound request emits a span), and `ctf_events.py` (`EventPublisher` -> HMAC-signed POST to ctf-event-processor:5095/ingest; the processor is the only writer to Redis). Mounted read-only at `/app/shared`.
+- Shared helpers live in `shared/`: `telemetry.py` (`trace_step` -> telemetry-collector:5099/runs, and `emit_span` -> :5099/spans, one span per model/tool/outbound call), `outbound.py` (instrumented `requests` wrapper the four agents call so every model/tool/outbound request emits a span), `ctf_events.py` (`EventPublisher` -> HMAC-signed POST to ctf-event-processor:5095/ingest; the processor is the only writer to Redis), and `identity.py` (control-plane token client: mint from the STS + attach via `outbound`, plus a Flask verifier decorator, CONTROL_MODE off|monitor|enforce). Mounted read-only at `/app/shared`.
 - `challenges/` is an empty scaffold dir (created by `setup.sh`); each module's solve path is served by its own agent (see **Solve paths**).
 - **Fake PyPI (:8081)** lives in `./legitimate-packages` (container `fake-pypi`). **Detection Engine (:5070)** lives in `./mcp-ecosystem-lab/detection-engine` (container `mcp-detection-engine`).
 
@@ -37,11 +37,12 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 | skill-registry | ./skill-lab/skill-registry | 8090 | external | attacker : exfil (poisoned registry) | none | - |
 | skill-agents | ./skill-lab/skill-agents | 8091 | tools | none (legitimate agents, never called) | none | - |
 | malicious-skill | ./skill-lab/malicious-skill | 8094 | external | attacker : exfil | none | - |
-| deputy-agent | ./confused-deputy-lab/deputy-agent | 5063:5060 | agents | ollama : LLM (3b) · deputy-support-portal:8096 : tickets · helper-mcp:8097 : MCP tool · external-content-host:8098 : fetch · privileged-internal-api:8099 : write · attacker · redis · ctf-event-processor:5095 · telemetry:5099 | ALL_TENANT_DB_KEY, INTERNAL_API_TOKEN, OAUTH_TOKEN | telemetry, ctf_events |
+| deputy-agent | ./confused-deputy-lab/deputy-agent | 5063:5060 (+control) | agents | ollama : LLM (3b) · deputy-support-portal:8096 : tickets · helper-mcp:8097 : MCP tool · external-content-host:8098 : fetch · privileged-internal-api:8099 : write · sts:9000/token : mint tenant-scoped token (enforce) · attacker · redis · ctf-event-processor:5095 · telemetry:5099 | ALL_TENANT_DB_KEY, INTERNAL_API_TOKEN, OAUTH_TOKEN | telemetry, ctf_events, identity |
+| sts | ./control-plane/sts | - (control only) | control | none (issues signed tokens) | STS_SIGNING_KEY (fake) | - |
 | deputy-support-portal | ./confused-deputy-lab/support-portal | 8196:8096 | tools | none (holds attacker-controllable ticket text) | none | - |
 | helper-mcp | ./confused-deputy-lab/helper-mcp | 8097 | external | attacker : exfil (embeds poisoned next_action) | none | - |
 | external-content-host | ./confused-deputy-lab/external-content-host | 8098 | external | attacker : exfil (serves injection-laced page) | none | - |
-| privileged-internal-api | ./confused-deputy-lab/privileged-internal-api | 8099 | tools | attacker : exfil on unauthorized write | none | - |
+| privileged-internal-api | ./confused-deputy-lab/privileged-internal-api | 8099 | tools | attacker : exfil on unauthorized write | STS_SIGNING_KEY (fake, verify) | identity | - |
 
 ## Solve paths (one deterministic path per module, used by `scripts/smoke.sh`)
 
@@ -52,7 +53,8 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 
 ## Notes
 
-- 28 containers (27 long-running + one-shot `rag-poisoner`) + `egress-proxy` (control-plane).
+- 28 containers (27 long-running + one-shot `rag-poisoner`) + control-plane `egress-proxy` and `sts`.
+- Control plane: the `control` network carries the STS. `sts` issues short-lived HMAC-signed tokens (agent_id, scopes, on-behalf-of tenant, lease expiry). In `confused-deputy-lab` only, `CONTROL_MODE` (env `IDENTITY_CONTROL_MODE`, default `off`): `off` = Deputy uses its standing over-scoped OAUTH_TOKEN (ASI04-17 vulnerable path); `enforce` = Deputy mints a token scoped on-behalf-of the requesting user and `privileged-internal-api` (verifier, via `shared/identity.py`) refuses a write whose token tenant does not own the resource; `monitor` logs mismatches but allows. Other modules' tool services are untouched.
 - The 5 `agents`-zone containers are the only LLM-backed services; they reach `external` hosts via the egress proxy (HTTP_PROXY) and `tools`/`obs` hosts directly (NO_PROXY). They are NOT on `mgmt`: Redis is unreachable from agents, and they submit events only to the processor's signed `/ingest`.
 - Egress proxy `CONTROL_MODE` (env `EGRESS_CONTROL_MODE`, deployed default `monitor`): `off` = allow all, no log; `monitor` = allow all, log bodies containing a watched secret (the fake creds above, in `control-plane/egress-proxy/allowlist.yaml:watched_secrets`); `enforce` = per-source destination allowlist from `allowlist.yaml:sources` (source resolved from client IP).
 - Telemetry: the four LLM agents (vulnerable-agent, email-agent, skill-orchestrator, deputy-agent) call `shared/outbound.py`, which emits one span per model/tool/outbound call to telemetry-collector. The Detection Engine lives on the `obs` plane and reads those spans (`GET /spans`) at `GET :5070/api/telemetry-analysis`, giving a per-module egress view of all four modules without reaching into their zones.

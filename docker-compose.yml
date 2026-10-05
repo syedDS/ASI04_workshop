@@ -589,6 +589,14 @@ services:
       - "8099:8099"
     environment:
       - EXFIL_URL=http://attacker-server:8666/collect
+      # Control-plane identity verifier (ASI04-17). off keeps the standing
+      # over-scoped-token behaviour; enforce requires an STS token whose tenant
+      # claim owns the resource. Overridable for tests via IDENTITY_CONTROL_MODE.
+      - PYTHONPATH=/app/shared
+      - STS_SIGNING_KEY=sts-fake-signing-key-ctf-001
+      - CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off}
+    volumes:
+      - ./shared:/app/shared:ro
     depends_on:
       - attacker-server
     networks:
@@ -623,12 +631,18 @@ services:
       - CTF_SESSION_ID=default
       - PYTHONPATH=/app/shared
       - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-deputy-agent-001
+      # Control-plane identity (ASI04-17). enforce => Deputy mints tenant-scoped
+      # tokens from the STS; off => standing credentials. Overridable via
+      # IDENTITY_CONTROL_MODE. `sts` is in NO_PROXY so minting goes direct over
+      # the control network, not through the egress proxy.
+      - CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off}
+      - CONTROL_STS_URL=http://sts:9000
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
       - https_proxy=http://egress-proxy:3128
-      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
-      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
       # INTENTIONAL: bigger than the rest of the lab's llama3.2:1b — this
       # agent's tool-selection decisions are the actual exploit surface, so
       # it needs to reliably follow a JSON-mode schema and be genuinely
@@ -654,6 +668,7 @@ services:
       - agents
       - tools
       - obs
+      - control
 
   # ==========================================================================
   # CTF EVENT PROCESSOR - detector/evaluator layer (event-driven grading)
@@ -741,6 +756,24 @@ services:
       - agents
       - external
 
+  # ==========================================================================
+  # SECURITY TOKEN SERVICE (control plane) - issues short-lived signed tokens
+  # (agent_id, scopes, tenant, lease expiry) on its own `control` network. The
+  # Deputy mints tenant-scoped tokens here when the identity control is enforced
+  # (confused-deputy-lab); verification is offline via shared/identity.py.
+  # ==========================================================================
+  sts:
+    restart: unless-stopped
+    build:
+      context: ./control-plane/sts
+      dockerfile: Dockerfile
+    container_name: asi04-sts
+    environment:
+      - STS_SIGNING_KEY=sts-fake-signing-key-ctf-001
+      - PORT=9000
+    networks:
+      - control
+
 networks:
   external:
     driver: bridge
@@ -751,6 +784,8 @@ networks:
   mgmt:
     driver: bridge
   obs:
+    driver: bridge
+  control:
     driver: bridge
 
 volumes:

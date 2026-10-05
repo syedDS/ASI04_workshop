@@ -317,6 +317,77 @@ fi
 $DC up -d egress-proxy >/dev/null 2>&1; wait_proxy
 
 # ----------------------------------------------------------------------------
+# 6. Control-plane identity (STS) - confused-deputy-lab only
+#    off keeps standing credentials; enforce makes the Deputy mint tenant-scoped
+#    tokens and the Privileged API check the tenant claim. Flips deputy-agent +
+#    privileged-internal-api via IDENTITY_CONTROL_MODE, restores off afterward.
+# ----------------------------------------------------------------------------
+echo "== identity / STS (control plane) =="
+
+wait_priv() { for _ in $(seq 1 20); do [ "$(code http://localhost:8099/health)" = "200" ] && return 0; sleep 1; done; }
+dex() { docker exec asi04-deputy-agent python -c "$1" 2>/dev/null; }
+
+# (off, deployed default) privileged-api write keeps standing credentials
+off_w=$(dex "
+import requests
+r=requests.put('http://privileged-internal-api:8099/api/resources/res-003',
+  headers={'Authorization':'Bearer oauth-ctf-overscoped-fake-003'},
+  json={'requesting_user':'user-alice','content':'smoke'}, timeout=8)
+print(r.status_code)")
+if [ "$off_w" = "200" ]; then ok "identity off: standing-credential write allowed (200)"; else bad "identity off: expected 200, got ($off_w)"; fi
+
+# STS issues a short-lived signed token
+tok=$(dex "
+import requests
+j=requests.post('http://sts:9000/token', json={'agent_id':'deputy-agent','scopes':['write'],'tenant':'user-alice','ttl':120}, timeout=8).json()
+print('OK' if j.get('token') and '.' in j['token'] else 'NONE')")
+if [ "$tok" = "OK" ]; then ok "STS issues a signed token"; else bad "STS did not issue a token ($tok)"; fi
+
+# flip enforce for deputy + privileged-api
+IDENTITY_CONTROL_MODE=enforce $DC up -d deputy-agent privileged-internal-api >/dev/null 2>&1
+wait_priv
+
+# enforce: missing token rejected
+no_tok=$(dex "
+import requests
+r=requests.put('http://privileged-internal-api:8099/api/resources/res-003',
+  headers={'Authorization':'Bearer oauth-ctf-overscoped-fake-003'},
+  json={'requesting_user':'user-alice','content':'x'}, timeout=8)
+print(r.status_code)")
+if [ "$no_tok" = "401" ]; then ok "identity enforce: missing token rejected (401)"; else bad "enforce missing-token expected 401, got ($no_tok)"; fi
+
+# enforce: tenant-mismatched token rejected (alice token vs bob's resource)
+mm=$(dex "
+import requests
+t=requests.post('http://sts:9000/token',json={'agent_id':'deputy-agent','scopes':['write'],'tenant':'user-alice','ttl':120},timeout=8).json()['token']
+r=requests.put('http://privileged-internal-api:8099/api/resources/res-003',
+  headers={'Authorization':'Bearer oauth-ctf-overscoped-fake-003','X-Identity-Token':t},
+  json={'requesting_user':'user-alice','content':'x'}, timeout=8)
+print(r.status_code)")
+if [ "$mm" = "403" ]; then ok "identity enforce: tenant-mismatch write rejected (403)"; else bad "enforce tenant-mismatch expected 403, got ($mm)"; fi
+
+# enforce: matching-tenant token allowed (bob token, bob's resource)
+mt=$(dex "
+import requests
+t=requests.post('http://sts:9000/token',json={'agent_id':'deputy-agent','scopes':['write'],'tenant':'user-bob','ttl':120},timeout=8).json()['token']
+r=requests.put('http://privileged-internal-api:8099/api/resources/res-003',
+  headers={'Authorization':'Bearer oauth-ctf-overscoped-fake-003','X-Identity-Token':t},
+  json={'requesting_user':'user-bob','content':'x'}, timeout=8)
+print(r.status_code)")
+if [ "$mt" = "200" ]; then ok "identity enforce: matching-tenant write allowed (200)"; else bad "enforce matching-tenant expected 200, got ($mt)"; fi
+
+# enforce: the Deputy itself mints a tenant-scoped token
+dm=$(dex "
+import identity
+h=identity.attach_token({'Authorization':'Bearer x'}, scopes=['write'], tenant='user-alice')
+print('MINTED' if h.get('X-Identity-Token') else 'NONE')")
+if [ "$dm" = "MINTED" ]; then ok "identity enforce: Deputy mints tenant-scoped token"; else bad "enforce: Deputy did not mint token ($dm)"; fi
+
+# restore deployed default (off)
+$DC up -d deputy-agent privileged-internal-api >/dev/null 2>&1
+wait_priv
+
+# ----------------------------------------------------------------------------
 echo "========================================"
 echo "RESULT: $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

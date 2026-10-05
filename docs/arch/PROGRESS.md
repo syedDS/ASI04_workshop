@@ -36,3 +36,12 @@
 - Moved Detection Engine to the `obs` plane (networks now `[obs, tools]`, off `agents`); it reads spans from telemetry-collector, exposes `GET /api/telemetry-analysis` (per-module egress view of all four modules, flags attacker-controlled targets), and also feeds those spans into the existing LLM-judge traffic.
 - smoke.sh: new checks that spans are recorded, carry the right actions/agents, and that the Detection Engine reads them.
 - VERIFIED: `scripts/smoke.sh --no-up` = 43 passed, 0 failed, 0 skipped.
+
+## Phase: control-plane STS + workload identity (confused-deputy only) (2026-10-05)
+
+- Added `control-plane/sts/` (Flask): issues short-lived HMAC-signed tokens (agent_id, scopes, on-behalf-of tenant, lease expiry), on a new `control` network. Fake signing key.
+- Added `shared/identity.py`: client (`mint_token`/`attach_token` via `shared/outbound.py`) + Flask `require_identity` verifier decorator. CONTROL_MODE off|monitor|enforce (default off): monitor logs missing/invalid, enforce rejects.
+- confused-deputy-lab only: deputy-agent now (enforce) mints a token scoped on-behalf-of the requesting user and attaches it to the Privileged API write; privileged-internal-api verifies and, in enforce, refuses a write whose token tenant does not own the resource. off = standing OAUTH_TOKEN (ASI04-17 path) unchanged. No other module's tool services touched.
+- Compose: new `sts` service + `control` network; deputy-agent joins `control` (+`sts` in NO_PROXY so minting is direct, + CONTROL_STS_URL); privileged-internal-api mounts `shared/` and gets STS_SIGNING_KEY. Identity mode overridable via `IDENTITY_CONTROL_MODE` (deployed default off).
+- smoke.sh: off allows standing-credential write; STS issues a token; enforce rejects missing (401) and tenant-mismatch (403), allows matching tenant (200), and the Deputy mints a tenant-scoped token.
+- VERIFIED: `scripts/smoke.sh --no-up` = 49 passed, 0 failed, 0 skipped. No host ports changed (STS is control-plane-internal).
