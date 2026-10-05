@@ -45,3 +45,11 @@
 - Compose: new `sts` service + `control` network; deputy-agent joins `control` (+`sts` in NO_PROXY so minting is direct, + CONTROL_STS_URL); privileged-internal-api mounts `shared/` and gets STS_SIGNING_KEY. Identity mode overridable via `IDENTITY_CONTROL_MODE` (deployed default off).
 - smoke.sh: off allows standing-credential write; STS issues a token; enforce rejects missing (401) and tenant-mismatch (403), allows matching tenant (200), and the Deputy mints a tenant-scoped token.
 - VERIFIED: `scripts/smoke.sh --no-up` = 49 passed, 0 failed, 0 skipped. No host ports changed (STS is control-plane-internal).
+
+## Phase: supply-chain admission controller (2026-10-05)
+
+- Added `control-plane/admission/` (Flask gateway on `agents`+`external`): proxies artifact fetches to the registry/skill/MCP services, pins each tool/skill manifest hash on first fetch (TOFU), and checks an allowlisted publisher. CONTROL_MODE off|monitor|enforce (code default off): monitor logs drift + unapproved artifacts, enforce blocks (409). Attack services are NOT modified (read-only).
+- Repointed the agent fetch URLs at admission (env only): vulnerable-agent TOOL_REGISTRY_URL, email-agent SHADOW_CACHE_URL, skill-orchestrator SKILL_REGISTRY_URL -> `http://admission:9100/u/<upstream>`; added `admission` to those agents' NO_PROXY. Deployed mode monitor (overridable via ADMISSION_CONTROL_MODE), so solve paths are unchanged.
+- Catches Rug-Pull (post-approval schema drift) and Shadow Cache (route drift + untrusted-origin publisher). fake-pypi (pip) and RAG ingest have upstream routes available but are not repointed (pip protocol / ingest shape deferred).
+- smoke.sh: Rug-Pull and Shadow Cache are logged in monitor (served, 200) and blocked in enforce (409), driven through admission from the email-agent.
+- VERIFIED: `scripts/smoke.sh --no-up` = 53 passed, 0 failed, 0 skipped. No host ports changed (admission is control-plane-internal).

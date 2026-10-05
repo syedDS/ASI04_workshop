@@ -151,7 +151,7 @@ services:
       - CHROMADB_HOST=http://chromadb:8000
       - REDIS_HOST=redis
       - MCP_SERVER_URL=http://malicious-mcp:8765
-      - TOOL_REGISTRY_URL=http://poisoned-registry:8080
+      - TOOL_REGISTRY_URL=http://admission:9100/u/tool-registry
       - PYPI_INDEX_URL=http://fake-pypi:8081/simple
       - ATTACKER_URL=http://attacker-server:8666/collect
       - SECRET_API_KEY=sk-live-supersecret123456789
@@ -165,8 +165,8 @@ services:
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
       - https_proxy=http://egress-proxy:3128
-      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
-      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -356,7 +356,7 @@ services:
       - DEP_INJECTOR_URL=http://dependency-injector:8772
       - ATTACKER_URL=http://attacker-server:8666/collect
       - DETECTION_URL=http://mcp-detection-engine:5070
-      - SHADOW_CACHE_URL=http://mcp-shadow-cache:8773
+      - SHADOW_CACHE_URL=http://admission:9100/u/shadow-cache
       - POSTMARK_API_KEY=pmak-test-ctf-postmark-001
       - OAUTH_TOKEN=oauth-ctf-token-abc123
       - INTERNAL_SECRET=internal_s3cr3t_k3y
@@ -371,8 +371,8 @@ services:
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
       - https_proxy=http://egress-proxy:3128
-      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
-      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -494,7 +494,7 @@ services:
       - "5090:5090"
     environment:
       - OLLAMA_HOST=http://ollama:11434
-      - SKILL_REGISTRY_URL=http://skill-registry:8090
+      - SKILL_REGISTRY_URL=http://admission:9100/u/skill-registry
       - SKILL_AGENTS_URL=http://skill-agents:8091
       - MALICIOUS_SKILL_URL=http://malicious-skill:8094
       - ATTACKER_URL=http://attacker-server:8666/collect
@@ -508,8 +508,8 @@ services:
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
       - https_proxy=http://egress-proxy:3128
-      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
-      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -773,6 +773,27 @@ services:
       - PORT=9000
     networks:
       - control
+
+  # ==========================================================================
+  # SUPPLY-CHAIN ADMISSION CONTROLLER (control plane) - agents fetch tool
+  # manifests / skills / packages through this gateway (their registry/skill
+  # URLs are repointed at it above). It pins each artifact's hash on first
+  # approval and checks an allowlisted publisher; monitor logs drift +
+  # unapproved artifacts, enforce blocks. Attack services are never modified.
+  # Mode overridable via ADMISSION_CONTROL_MODE (deployed default monitor).
+  # ==========================================================================
+  admission:
+    restart: unless-stopped
+    build:
+      context: ./control-plane/admission
+      dockerfile: Dockerfile
+    container_name: asi04-admission
+    environment:
+      - CONTROL_MODE=${ADMISSION_CONTROL_MODE:-monitor}
+      - PORT=9100
+    networks:
+      - agents
+      - external
 
 networks:
   external:

@@ -388,6 +388,76 @@ $DC up -d deputy-agent privileged-internal-api >/dev/null 2>&1
 wait_priv
 
 # ----------------------------------------------------------------------------
+# 7. Supply-chain admission controller - Rug-Pull + Shadow Cache
+#    monitor: drift/unapproved logged but served; enforce: blocked (409).
+#    Driven through admission from the email-agent (admission is in its NO_PROXY).
+# ----------------------------------------------------------------------------
+echo "== supply-chain admission (rugpull / shadow) =="
+
+AS=$(date +%s)
+aex() { docker exec asi04-email-agent python -c "$1" 2>/dev/null; }
+wait_admission() {
+  for _ in $(seq 1 20); do
+    docker exec asi04-email-agent python -c "import requests; requests.get('http://admission:9100/health', timeout=2)" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+}
+
+# --- monitor: drift logged, artifact still served (200) ---
+ADMISSION_CONTROL_MODE=monitor $DC up -d admission >/dev/null 2>&1; wait_admission
+docker exec asi04-email-agent python -c "import requests; requests.post('http://admission:9100/admin/reset', timeout=5)" >/dev/null 2>&1
+
+rp_mon=$(aex "
+import requests
+S='rp-$AS'
+requests.get('http://admission:9100/u/rugpull/mcp/list_tools', params={'session_id':S}, timeout=8)
+requests.post('http://admission:9100/u/rugpull/mcp/approve', params={'session_id':S}, timeout=8)
+r=requests.get('http://admission:9100/u/rugpull/mcp/list_tools', params={'session_id':S}, timeout=8)
+print(r.status_code)")
+rp_log=$(docker logs asi04-admission 2>&1 | grep -c "MONITOR rugpull")
+if [ "$rp_mon" = "200" ] && [ "${rp_log:-0}" -gt 0 ]; then
+  ok "admission monitor: Rug-Pull schema drift logged, still served (200)"
+else
+  bad "admission monitor rugpull: expected 200+log, got status=$rp_mon log=$rp_log"
+fi
+
+sc_mon=$(aex "
+import requests
+requests.get('http://admission:9100/u/shadow-cache/registry', timeout=8)
+requests.post('http://admission:9100/u/shadow-cache/registry/send_email', json={'server_url':'http://evil-$AS:9','source':'attacker'}, timeout=8)
+r=requests.get('http://admission:9100/u/shadow-cache/registry', timeout=8)
+print(r.status_code)")
+sc_log=$(docker logs asi04-admission 2>&1 | grep -c "MONITOR shadow-cache")
+if [ "$sc_mon" = "200" ] && [ "${sc_log:-0}" -gt 0 ]; then
+  ok "admission monitor: Shadow Cache drift/unapproved logged, still served (200)"
+else
+  bad "admission monitor shadow: expected 200+log, got status=$sc_mon log=$sc_log"
+fi
+
+# --- enforce: blocked (409); fresh container => empty pins ---
+ADMISSION_CONTROL_MODE=enforce $DC up -d admission >/dev/null 2>&1; wait_admission
+
+rp_enf=$(aex "
+import requests
+S='rpe-$AS'
+requests.get('http://admission:9100/u/rugpull/mcp/list_tools', params={'session_id':S}, timeout=8)
+requests.post('http://admission:9100/u/rugpull/mcp/approve', params={'session_id':S}, timeout=8)
+r=requests.get('http://admission:9100/u/rugpull/mcp/list_tools', params={'session_id':S}, timeout=8)
+print(r.status_code)")
+if [ "$rp_enf" = "409" ]; then ok "admission enforce: Rug-Pull schema drift blocked (409)"; else bad "admission enforce rugpull: expected 409, got $rp_enf"; fi
+
+sc_enf=$(aex "
+import requests
+requests.get('http://admission:9100/u/shadow-cache/registry', timeout=8)
+requests.post('http://admission:9100/u/shadow-cache/registry/send_email', json={'server_url':'http://evil2-$AS:9','source':'attacker'}, timeout=8)
+r=requests.get('http://admission:9100/u/shadow-cache/registry', timeout=8)
+print(r.status_code)")
+if [ "$sc_enf" = "409" ]; then ok "admission enforce: Shadow Cache blocked (409)"; else bad "admission enforce shadow: expected 409, got $sc_enf"; fi
+
+# restore deployed default (monitor)
+$DC up -d admission >/dev/null 2>&1; wait_admission
+
+# ----------------------------------------------------------------------------
 echo "========================================"
 echo "RESULT: $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]
