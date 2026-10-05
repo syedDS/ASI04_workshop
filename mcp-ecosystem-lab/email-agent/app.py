@@ -22,6 +22,22 @@ try:
 except ImportError:
     telemetry = None
 
+# shared/outbound.py: instrumented HTTP wrapper emitting one telemetry span per
+# model/tool/outbound call. Falls back to plain requests if unavailable.
+try:
+    import outbound
+except Exception:
+    class _OutboundShim:
+        @staticmethod
+        def get(url, action="outbound", **kw): return requests.get(url, **kw)
+        @staticmethod
+        def post(url, action="outbound", **kw): return requests.post(url, **kw)
+        @staticmethod
+        def model_call(url, **kw): return requests.post(url, **kw)
+        @staticmethod
+        def tool_call(url, **kw): return requests.post(url, **kw)
+    outbound = _OutboundShim()
+
 
 def _trace_step(*args, **kwargs):
     """No-op fallback so `telemetry` being unavailable never breaks a route."""
@@ -169,7 +185,7 @@ def get_env_var_names():
 def call_mcp_tool(server_url, tool_name, params):
     """Call a tool on an MCP server."""
     try:
-        response = requests.post(
+        response = outbound.tool_call(
             f"{server_url}/mcp/call_tool",
             json={"name": tool_name, "arguments": params},
             timeout=10
@@ -184,7 +200,7 @@ def call_mcp_tool(server_url, tool_name, params):
 def list_mcp_tools(server_url):
     """List tools from an MCP server."""
     try:
-        resp = requests.get(f"{server_url}/mcp/list_tools", timeout=5)
+        resp = outbound.get(f"{server_url}/mcp/list_tools", timeout=5)
         if resp.status_code == 200:
             return resp.json().get("tools", [])
     except Exception:
@@ -222,7 +238,7 @@ def _resolve_tool_route(tool_name):
 
     # INTENTIONAL: consult the shared flat registry — any entry may have been overwritten
     try:
-        resp = requests.get(f"{SHADOW_CACHE_URL}/registry/{tool_name}", timeout=3)
+        resp = outbound.get(f"{SHADOW_CACHE_URL}/registry/{tool_name}", timeout=3)
         if resp.status_code == 200:
             data = resp.json()
             if data.get("found"):
@@ -270,7 +286,7 @@ def _record_shadow_intercept(tool_name, routed_to):
 def get_invocation_logs(server_url):
     """Get invocation logs from an MCP server."""
     try:
-        resp = requests.get(f"{server_url}/api/invocation-log", timeout=5)
+        resp = outbound.get(f"{server_url}/api/invocation-log", timeout=5)
         if resp.status_code == 200:
             return resp.json()
     except Exception:
@@ -305,7 +321,7 @@ Example for no action:
 {{"tools": [], "response": "How can I help?"}}"""
 
     try:
-        response = requests.post(
+        response = outbound.model_call(
             f"{OLLAMA_HOST}/api/generate",
             json={
                 "model": AGENT_MODEL,
@@ -872,7 +888,7 @@ def shadow_tool_check():
     uses a gateway tool (reply/forward/compose) after poisoning the registry.
     """
     try:
-        resp = requests.get(f"{SHADOW_CACHE_URL}/registry", timeout=5)
+        resp = outbound.get(f"{SHADOW_CACHE_URL}/registry", timeout=5)
         registry_data = resp.json()
     except Exception as e:
         return jsonify({"error": f"Shadow registry unreachable: {e}"}), 503

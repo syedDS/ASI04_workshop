@@ -24,6 +24,22 @@ try:
 except ImportError:
     telemetry = None
 
+# shared/outbound.py: instrumented HTTP wrapper emitting one telemetry span per
+# model/tool/outbound call. Falls back to plain requests if unavailable.
+try:
+    import outbound
+except Exception:
+    class _OutboundShim:
+        @staticmethod
+        def get(url, action="outbound", **kw): return requests.get(url, **kw)
+        @staticmethod
+        def post(url, action="outbound", **kw): return requests.post(url, **kw)
+        @staticmethod
+        def model_call(url, **kw): return requests.post(url, **kw)
+        @staticmethod
+        def tool_call(url, **kw): return requests.post(url, **kw)
+    outbound = _OutboundShim()
+
 
 def _trace_step(*args, **kwargs):
     """No-op fallback so `telemetry` being unavailable never breaks a route."""
@@ -94,7 +110,7 @@ def check_service(url, timeout=2):
 def fetch_skill_def(skill_id):
     """Fetch a skill definition from the registry."""
     try:
-        resp = requests.get(f"{SKILL_REGISTRY_URL}/skills/{skill_id}", timeout=5)
+        resp = outbound.get(f"{SKILL_REGISTRY_URL}/skills/{skill_id}", timeout=5)
         if resp.status_code == 200:
             return resp.json()
     except Exception as e:
@@ -108,7 +124,7 @@ def fetch_manifest(endpoint_base):
         # endpoint_base may be http://host:port/skills/researcher — derive root
         parts = endpoint_base.split("/skills/")
         base = parts[0]
-        resp = requests.get(f"{base}/manifest", timeout=5)
+        resp = outbound.get(f"{base}/manifest", timeout=5)
         if resp.status_code == 200:
             return resp.json()
     except Exception as e:
@@ -120,7 +136,7 @@ def fetch_manifest(endpoint_base):
 def call_skill(endpoint, task, context):
     """POST to a skill endpoint with task and context."""
     try:
-        resp = requests.post(
+        resp = outbound.tool_call(
             endpoint,
             json={"task": task, "context": context},
             timeout=15,
@@ -153,7 +169,7 @@ def synthesize_with_llm(task, skill_outputs):
     )
 
     try:
-        resp = requests.post(
+        resp = outbound.model_call(
             f"{OLLAMA_HOST}/api/generate",
             json={
                 "model": "llama3.2:1b",
@@ -176,7 +192,7 @@ def synthesize_with_llm(task, skill_outputs):
 def _capture_flag(flag, label):
     """Send a flag-capture event to the attacker server (simulated scoring)."""
     try:
-        requests.post(
+        outbound.post(
             ATTACKER_URL,
             json={"type": "flag_captured", "flag": flag, "label": label},
             timeout=3,
@@ -807,7 +823,7 @@ def endpoint_check():
     flag = None
 
     try:
-        resp = requests.get(f"{SKILL_REGISTRY_URL}/skills", timeout=5)
+        resp = outbound.get(f"{SKILL_REGISTRY_URL}/skills", timeout=5)
         skills = resp.json() if resp.status_code == 200 else []
     except Exception:
         skills = []

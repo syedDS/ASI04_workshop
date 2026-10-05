@@ -27,3 +27,12 @@
 - smoke.sh: new section flips the proxy through off/monitor/enforce (vulnerable-agent -> attacker-server) and restores monitor.
 - VERIFIED: `scripts/smoke.sh --no-up` = 39 passed, 0 failed, 0 skipped (off allows; monitor allows + logs secret egress; enforce blocks attacker 403 but still allows vuln-agent -> fake-pypi).
 - No host ports changed; no service code changed (proxy + policy + compose only).
+
+## Phase: telemetry spans + Detection Engine on obs (2026-10-05)
+
+- `shared/telemetry.py`: added `emit_span` (one flat JSON span: trace_id, agent_id, action, target, outcome) -> telemetry-collector `/spans`.
+- Added `shared/outbound.py` (instrumented `requests` wrapper; spans for model_call/tool_call/outbound, no-op on telemetry failure) since the agents shared no outbound/LLM helper. Switched the four agents (vulnerable-agent, email-agent, skill-orchestrator, deputy-agent) to it for their model/tool/outbound calls (import-guarded with a requests fallback shim; health pings left direct).
+- telemetry-collector: added a `spans` table + `POST /spans` + `GET /spans` (filter by agent/action/trace/window).
+- Moved Detection Engine to the `obs` plane (networks now `[obs, tools]`, off `agents`); it reads spans from telemetry-collector, exposes `GET /api/telemetry-analysis` (per-module egress view of all four modules, flags attacker-controlled targets), and also feeds those spans into the existing LLM-judge traffic.
+- smoke.sh: new checks that spans are recorded, carry the right actions/agents, and that the Detection Engine reads them.
+- VERIFIED: `scripts/smoke.sh --no-up` = 43 passed, 0 failed, 0 skipped.

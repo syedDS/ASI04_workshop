@@ -57,6 +57,38 @@ def _post_run(record):
         pass
 
 
+def _post_span(span):
+    if TELEMETRY_BACKEND == "none":
+        return
+    try:
+        requests.post(f"{TELEMETRY_COLLECTOR_URL}/spans", json=span, timeout=TELEMETRY_TIMEOUT)
+    except Exception:
+        pass
+
+
+def emit_span(action, target, outcome, trace_id=None, duration_ms=None, agent_id=None):
+    """Emit one flat JSON span per model call / tool call / outbound request.
+
+    Fields are the minimal observability contract the detection plane reads
+    from telemetry-collector: trace_id (the active session, so spans from one
+    request group together), agent_id (the emitting service), action
+    (model_call | tool_call | outbound), target (the URL/host called) and
+    outcome ("ok:<status>", "error:<ExcType>", "blocked:<status>"). Degrades
+    to a no-op on failure, same posture as the run tracer above - telemetry
+    must never break the call it is observing."""
+    span = {
+        "span_id": str(uuid.uuid4()),
+        "trace_id": trace_id or _current_session_id.get() or str(uuid.uuid4()),
+        "agent_id": agent_id or SERVICE_NAME,
+        "action": action,
+        "target": target,
+        "outcome": outcome,
+        "duration_ms": duration_ms,
+        "started_at": time.time(),
+    }
+    _post_span(span)
+
+
 def _preview(value, max_chars=600):
     """Short, truncated text preview of a value for the data-flow pane —
     never the full payload, just enough to see shape and any injected

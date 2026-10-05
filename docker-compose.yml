@@ -433,7 +433,9 @@ services:
       - redis
       - ctf-event-processor
     networks:
-      - agents
+      # Moved to the obs plane: the detector reads agent spans from
+      # telemetry-collector (obs) and uses Ollama (tools); it no longer peers
+      # on the agents network.
       - tools
       - obs
 

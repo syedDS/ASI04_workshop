@@ -206,6 +206,42 @@ else
 fi
 
 # ----------------------------------------------------------------------------
+# 4b. Telemetry spans + Detection Engine obs-plane read
+#     The solve paths above drove the instrumented agents, so spans should now
+#     be in telemetry-collector, and the Detection Engine should read them.
+# ----------------------------------------------------------------------------
+echo "== telemetry spans / detection obs-plane =="
+
+spans_json=$(body "http://localhost:5099/spans?window_seconds=3600")
+nspans=$(echo "$spans_json" | grep -o '"span_id"' | wc -l | tr -d ' ')
+if [ "${nspans:-0}" -gt 0 ]; then
+  ok "telemetry-collector recorded $nspans spans"
+else
+  bad "no telemetry spans recorded"
+fi
+
+if echo "$spans_json" | grep -qE '"action": ?"(model_call|tool_call|outbound)"'; then
+  ok "spans include model_call/tool_call/outbound actions"
+else
+  bad "spans missing expected action types"
+fi
+
+agents_seen=$(echo "$spans_json" | grep -oE '"agent_id": ?"[^"]+"' | sed -E 's/.*"([^"]*)"$/\1/' | sort -u | tr '\n' ',')
+if echo "$agents_seen" | grep -qE "vulnerable-agent|email-agent|skill-orchestrator|deputy-agent"; then
+  ok "spans emitted by instrumented agents ($agents_seen)"
+else
+  bad "no instrumented-agent spans found (agents=$agents_seen)"
+fi
+
+ta=$(body "http://localhost:5070/api/telemetry-analysis?window_seconds=3600")
+tac=$(echo "$ta" | grep -oE '"span_count": ?[0-9]+' | grep -oE '[0-9]+$')
+if [ "${tac:-0}" -gt 0 ] && echo "$ta" | grep -qE '"source": ?"telemetry-collector"'; then
+  ok "detection-engine reads telemetry-collector ($tac spans across modules)"
+else
+  bad "detection-engine telemetry-analysis empty or wrong source"
+fi
+
+# ----------------------------------------------------------------------------
 # 5. Egress proxy CONTROL_MODE: off / monitor / enforce
 #    All three exercised via vulnerable-agent -> attacker-server. The proxy is
 #    recreated in each mode (EGRESS_CONTROL_MODE override) and restored after.

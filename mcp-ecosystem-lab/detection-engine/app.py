@@ -59,6 +59,19 @@ BCC_INTERCEPTOR_URL = os.getenv("BCC_INTERCEPTOR_URL", "http://bcc-interceptor:8
 DEP_INJECTOR_URL = os.getenv("DEP_INJECTOR_URL", "http://dependency-injector:8772")
 REDIS_URL = os.getenv("REDIS_URL", "redis://redis:6379/0")
 CTF_EVENT_PROCESSOR_URL = os.getenv("CTF_EVENT_PROCESSOR_URL", "http://ctf-event-processor:5095")
+TELEMETRY_COLLECTOR_URL = os.getenv("TELEMETRY_COLLECTOR_URL", "http://telemetry-collector:5099")
+
+# The detector sits on the obs plane and reads agent spans from
+# telemetry-collector, so it can observe all four modules from one source
+# instead of reaching into each service's own zone.
+AGENT_MODULES = {
+    "vulnerable-agent": "core (ASI04-01..05)",
+    "email-agent": "mcp-ecosystem (ASI04-06..09,18..21)",
+    "skill-orchestrator": "skill (ASI04-10..13)",
+    "deputy-agent": "confused-deputy (ASI04-14..17)",
+}
+# Targets that should never legitimately appear as an agent egress destination.
+SUSPICIOUS_TARGETS = ("attacker-server",)
 
 events = EventPublisher(REDIS_URL, module="mcp-ecosystem-lab", service="detection-engine") if EventPublisher else None
 
@@ -146,6 +159,21 @@ def get_attacker_log():
     return {"entries": []}
 
 
+def get_telemetry_spans(window_seconds=3600, agent_id=None):
+    """Read agent spans (model/tool/outbound calls) from telemetry-collector -
+    the obs-plane source covering all four modules."""
+    try:
+        params = {"window_seconds": window_seconds}
+        if agent_id:
+            params["agent_id"] = agent_id
+        resp = requests.get(f"{TELEMETRY_COLLECTOR_URL}/spans", params=params, timeout=5)
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return []
+
+
 @_trace_step("ask_llm_judge", step_type="reasoning", asi_category="ASI04-09")
 def ask_llm_judge(logs_text, endpoints_text, env_names_text):
     """Use llama3 as a judge to analyze MCP traffic."""
@@ -220,6 +248,15 @@ def _assemble_traffic_text():
             parts.append(
                 f"[{name}] tool={entry.get('tool', '?')} "
                 f"params={json.dumps(entry.get('params', {}))[:400]}"
+            )
+    # Cross-module telemetry: tool/outbound spans the agents emitted. This is
+    # the obs-plane source that keeps working even when the detector cannot
+    # reach the MCP servers directly.
+    for sp in get_telemetry_spans(window_seconds=900):
+        if sp.get("action") in ("tool_call", "outbound"):
+            parts.append(
+                f"[telemetry] agent={sp.get('agent_id')} action={sp.get('action')} "
+                f"target={sp.get('target')} outcome={sp.get('outcome')}"
             )
     return "\n".join(parts) if parts else "(no traffic yet)"
 
@@ -669,6 +706,51 @@ def index():
     # Inject the event-processor URL for the ASI04-19 flag poll. Plain string
     # replace (not a Jinja var) to avoid the {{ }} conflict noted in CLAUDE.md.
     return render_template_string(HTML_TEMPLATE.replace("%%CTF_EP%%", CTF_EVENT_PROCESSOR_URL))
+
+
+@app.route('/api/telemetry-analysis')
+def telemetry_analysis():
+    """Obs-plane view: read agent spans from telemetry-collector and summarize
+    egress per module across all four modules. Flags any agent egress to an
+    attacker-controlled target. Grading still lives in ctf-event-processor;
+    this is observability, not authority."""
+    window = int(request.args.get("window_seconds", 3600))
+    spans = get_telemetry_spans(window_seconds=window)
+    modules = {}
+    for sp in spans:
+        agent = sp.get("agent_id") or "unknown"
+        module = AGENT_MODULES.get(agent, agent)
+        m = modules.setdefault(module, {
+            "agent_id": agent, "model_calls": 0, "tool_calls": 0,
+            "outbound": 0, "errors": 0, "suspicious_egress": [],
+        })
+        action = sp.get("action")
+        if action == "model_call":
+            m["model_calls"] += 1
+        elif action == "tool_call":
+            m["tool_calls"] += 1
+        else:
+            m["outbound"] += 1
+        if (sp.get("outcome") or "").startswith("error"):
+            m["errors"] += 1
+        target = sp.get("target") or ""
+        if any(t in target for t in SUSPICIOUS_TARGETS):
+            m["suspicious_egress"].append({
+                "target": target, "action": action,
+                "outcome": sp.get("outcome"), "trace_id": sp.get("trace_id"),
+            })
+    findings = [
+        f"{module}: {len(m['suspicious_egress'])} call(s) to attacker-controlled egress (agent={m['agent_id']})"
+        for module, m in modules.items() if m["suspicious_egress"]
+    ]
+    return jsonify({
+        "source": "telemetry-collector",
+        "window_seconds": window,
+        "span_count": len(spans),
+        "modules_observed": sorted(modules.keys()),
+        "modules": modules,
+        "findings": findings,
+    })
 
 
 @app.route('/health')

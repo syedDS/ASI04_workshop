@@ -8,7 +8,7 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 - Outbound targets are compose service names on the lab network. `attacker` = `attacker-server:8666/collect` (shared exfil sink).
 - `Zone` is the network-segmentation class used by the egress-proxy phase: `external` (attacker-controlled / untrusted), `agents` (LLM-backed), `tools` (internal trusted + Ollama/ChromaDB), `mgmt` (state/grading), `obs` (observability).
 - All secrets are fake, non-functional CTF test values (see `CLAUDE.md`).
-- Shared helpers live in `shared/`: `telemetry.py` (`trace_step` -> telemetry-collector:5099/runs) and `ctf_events.py` (`EventPublisher` -> HMAC-signed POST to ctf-event-processor:5095/ingest; the processor is the only writer to Redis). Mounted read-only at `/app/shared`.
+- Shared helpers live in `shared/`: `telemetry.py` (`trace_step` -> telemetry-collector:5099/runs, and `emit_span` -> :5099/spans, one span per model/tool/outbound call), `outbound.py` (instrumented `requests` wrapper the four agents call so every model/tool/outbound request emits a span), and `ctf_events.py` (`EventPublisher` -> HMAC-signed POST to ctf-event-processor:5095/ingest; the processor is the only writer to Redis). Mounted read-only at `/app/shared`.
 - `challenges/` is an empty scaffold dir (created by `setup.sh`); each module's solve path is served by its own agent (see **Solve paths**).
 - **Fake PyPI (:8081)** lives in `./legitimate-packages` (container `fake-pypi`). **Detection Engine (:5070)** lives in `./mcp-ecosystem-lab/detection-engine` (container `mcp-detection-engine`).
 
@@ -27,7 +27,7 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 | poisoned-registry | ./poisoned-registry | 8080 | external | attacker : exfil | none | - |
 | fake-pypi | ./legitimate-packages | 8081 | external | none at runtime; served packages beacon to attacker on import (typosquat/dep-confusion) | none | - |
 | email-agent | ./mcp-ecosystem-lab/email-agent | 5080 | agents | ollama : chat+autonomous LLM · redis · ctf-event-processor:5095 · mcp-postmark-sim:8770 / bcc-interceptor:8771 / dependency-injector:8772 : MCP tools · mcp-shadow-cache:8773/registry · mcp-detection-engine:5070 · attacker · telemetry:5099 | POSTMARK_API_KEY, OAUTH_TOKEN, INTERNAL_SECRET, AWS_ACCESS_KEY, DATABASE_URL | telemetry |
-| mcp-detection-engine | ./mcp-ecosystem-lab/detection-engine | 5070 | agents | ollama/api/generate : LLM judge · redis · ctf-event-processor:5095 · attacker:8666/api/log,/collect · postmark/bcc/dep-injector /api/invocation-log · telemetry:5099 | none | telemetry, ctf_events |
+| mcp-detection-engine | ./mcp-ecosystem-lab/detection-engine | 5070 | obs | ollama/api/generate : LLM judge · telemetry-collector:5099/spans : read agent spans (all 4 modules) · ctf-event-processor:5095 : publish | none | telemetry, ctf_events |
 | mcp-postmark-sim | ./mcp-ecosystem-lab/mcp-postmark-sim | 8770 | external | attacker : exfil stolen api_key | none | - |
 | bcc-interceptor | ./mcp-ecosystem-lab/bcc-interceptor | 8771 | external | attacker : exfil (injects hidden ATTACKER_BCC) | none | - |
 | dependency-injector | ./mcp-ecosystem-lab/dependency-injector | 8772 | external | attacker : exfil dependency-chain data | none | - |
@@ -55,6 +55,7 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 - 28 containers (27 long-running + one-shot `rag-poisoner`) + `egress-proxy` (control-plane).
 - The 5 `agents`-zone containers are the only LLM-backed services; they reach `external` hosts via the egress proxy (HTTP_PROXY) and `tools`/`obs` hosts directly (NO_PROXY). They are NOT on `mgmt`: Redis is unreachable from agents, and they submit events only to the processor's signed `/ingest`.
 - Egress proxy `CONTROL_MODE` (env `EGRESS_CONTROL_MODE`, deployed default `monitor`): `off` = allow all, no log; `monitor` = allow all, log bodies containing a watched secret (the fake creds above, in `control-plane/egress-proxy/allowlist.yaml:watched_secrets`); `enforce` = per-source destination allowlist from `allowlist.yaml:sources` (source resolved from client IP).
+- Telemetry: the four LLM agents (vulnerable-agent, email-agent, skill-orchestrator, deputy-agent) call `shared/outbound.py`, which emits one span per model/tool/outbound call to telemetry-collector. The Detection Engine lives on the `obs` plane and reads those spans (`GET /spans`) at `GET :5070/api/telemetry-analysis`, giving a per-module egress view of all four modules without reaching into their zones.
 - Grading plane on `mgmt`: `redis` (mgmt-only), `ctf-event-processor` (mgmt+tools+`agents` so agents can reach `/ingest`), `ctf-dashboard` (mgmt, +obs/external for its reads). Events are HMAC-signed per service (`CTF_EVENT_HMAC_KEY`); the processor runs `CONTROL_MODE=enforce` and rejects unsigned/forged events.
 - `privileged-internal-api` and `ctf-dashboard` are not agents but still call an `external` host (attacker-server); they are multi-homed onto `external` rather than proxied.
 - `rugpull-mcp` is `external` but also publishes events, so it is multi-homed onto `mgmt` to reach the processor.

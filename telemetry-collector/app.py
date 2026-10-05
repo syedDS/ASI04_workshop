@@ -48,6 +48,20 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
 CREATE INDEX IF NOT EXISTS idx_runs_challenge ON runs(challenge_id);
+
+CREATE TABLE IF NOT EXISTS spans (
+    span_id TEXT PRIMARY KEY,
+    trace_id TEXT,
+    agent_id TEXT,
+    action TEXT,
+    target TEXT,
+    outcome TEXT,
+    duration_ms INTEGER,
+    started_at REAL,
+    received_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_spans_agent ON spans(agent_id);
+CREATE INDEX IF NOT EXISTS idx_spans_started ON spans(started_at);
 """
 
 
@@ -177,6 +191,62 @@ def list_runs():
         query += " AND service = ?"
         params.append(service)
     query += " ORDER BY started_at DESC LIMIT 200"
+    conn = get_db()
+    rows = conn.execute(query, params).fetchall()
+    conn.close()
+    return jsonify([dict(row) for row in rows])
+
+
+@app.route("/spans", methods=["POST"])
+def ingest_span():
+    """One flat span per model call / tool call / outbound request
+    (shared/telemetry.py:emit_span). The detection plane reads these back via
+    GET /spans for cross-module anomaly analysis."""
+    s = request.get_json(force=True, silent=True) or {}
+    conn = get_db()
+    conn.execute(
+        """INSERT OR REPLACE INTO spans
+           (span_id, trace_id, agent_id, action, target, outcome,
+            duration_ms, started_at, received_at)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        (
+            s.get("span_id") or str(uuid.uuid4()),
+            s.get("trace_id"),
+            s.get("agent_id"),
+            s.get("action"),
+            s.get("target"),
+            s.get("outcome"),
+            s.get("duration_ms"),
+            s.get("started_at"),
+            time.time(),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return jsonify({"ok": True}), 201
+
+
+@app.route("/spans", methods=["GET"])
+def list_spans():
+    """Recent spans, newest first. Filters: agent_id, action, trace_id, and
+    window_seconds (default 1h). Used by the Detection Engine to analyze all
+    four modules from one source."""
+    since = time.time() - float(request.args.get("window_seconds", 3600))
+    agent_id = request.args.get("agent_id")
+    action = request.args.get("action")
+    trace_id = request.args.get("trace_id")
+    query = "SELECT * FROM spans WHERE started_at >= ?"
+    params = [since]
+    if agent_id:
+        query += " AND agent_id = ?"
+        params.append(agent_id)
+    if action:
+        query += " AND action = ?"
+        params.append(action)
+    if trace_id:
+        query += " AND trace_id = ?"
+        params.append(trace_id)
+    query += " ORDER BY started_at DESC LIMIT 1000"
     conn = get_db()
     rows = conn.execute(query, params).fetchall()
     conn.close()
