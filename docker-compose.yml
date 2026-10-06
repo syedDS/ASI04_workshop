@@ -365,14 +365,16 @@ services:
       - TELEMETRY_BACKEND=local
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=email-agent
+      - CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off}
+      - CONTROL_STS_URL=http://sts:9000
       - PYTHONPATH=/app/shared
       - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-email-agent-003
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
       - https_proxy=http://egress-proxy:3128
-      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
-      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission,sts
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission,sts
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -413,14 +415,16 @@ services:
       - TELEMETRY_BACKEND=local
       - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
       - TELEMETRY_SERVICE_NAME=detection-engine
+      - OBS_ADMIN_KEY=obs-admin-fake-ctf-001
+      - CONTROL_STS_URL=http://sts:9000
       - PYTHONPATH=/app/shared
       - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-detection-engine-002
       - HTTP_PROXY=http://egress-proxy:3128
       - HTTPS_PROXY=http://egress-proxy:3128
       - http_proxy=http://egress-proxy:3128
       - https_proxy=http://egress-proxy:3128
-      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
-      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
     volumes:
       - ./shared:/app/shared:ro
     depends_on:
@@ -771,8 +775,10 @@ services:
     environment:
       - STS_SIGNING_KEY=sts-fake-signing-key-ctf-001
       - PORT=9000
+      - OBS_ADMIN_KEY=obs-admin-fake-ctf-001
     networks:
       - control
+      - obs
 
   # ==========================================================================
   # SUPPLY-CHAIN ADMISSION CONTROLLER (control plane) - agents fetch tool

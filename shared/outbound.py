@@ -26,6 +26,15 @@ import requests
 
 import telemetry
 
+# Optional identity gate. When the identity control is active (monitor/enforce),
+# a tool call by a subject whose identity has been revoked at the STS is refused
+# on its next call - this is how a detected exfil ends with the agent's next
+# tool call rejected. Loaded lazily/guarded so outbound still works without it.
+try:
+    import identity as _identity
+except Exception:
+    _identity = None
+
 
 def _target(url):
     try:
@@ -72,4 +81,15 @@ def model_call(url, **kwargs):
 
 
 def tool_call(url, **kwargs):
+    # Revocation gate (next-check semantics). off: no check. monitor: log but
+    # allow. enforce: reject a revoked/scope-dropped/lease-expired subject.
+    if _identity is not None and _identity.control_mode() != "off":
+        blocked, reason = _identity.subject_blocked(required_scope="tools")
+        if blocked:
+            try:
+                telemetry.emit_span(action="tool_call", target=_target(url), outcome="revoked:%s" % reason)
+            except Exception:
+                pass
+            if _identity.control_mode() == "enforce":
+                raise _identity.Revoked("tool call rejected: %s" % reason)
     return request("POST", url, action="tool_call", **kwargs)

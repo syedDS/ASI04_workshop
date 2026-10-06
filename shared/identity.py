@@ -30,6 +30,14 @@ AGENT_ID = os.getenv("TELEMETRY_SERVICE_NAME", "unknown-agent")
 TOKEN_HEADER = "X-Identity-Token"
 
 
+OBS_ADMIN_KEY = os.getenv("OBS_ADMIN_KEY", "")
+
+
+class Revoked(Exception):
+    """Raised when a subject's action is refused because its identity has been
+    revoked / lease-shortened / scope-dropped at the STS."""
+
+
 def control_mode():
     return CONTROL_MODE
 
@@ -40,6 +48,55 @@ def is_enforced():
 
 def _b64decode(text):
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+# ── Revocation (consulted by verifiers on each check) ────────────────────────
+
+def _revocation(agent_id):
+    """Fetch a subject's current revocation override from the STS. No cache -
+    verifiers honour revocation on the very next check. Fails open (empty
+    override) if the STS is unreachable, so telemetry/STS outages don't break
+    the lab."""
+    import requests
+    try:
+        r = requests.get(f"{STS_URL}/revocations", params={"agent_id": agent_id}, timeout=2)
+        if r.status_code == 200:
+            return r.json() or {}
+    except Exception:
+        pass
+    return {}
+
+
+def subject_blocked(agent_id=None, required_scope=None):
+    """Return (blocked, reason) for a subject based on the STS revocation state:
+    revoked, lease shortened past now, or a required scope dropped."""
+    ov = _revocation(agent_id or AGENT_ID)
+    if ov.get("revoked"):
+        return True, "revoked"
+    max_exp = ov.get("max_exp")
+    if max_exp is not None and int(time.time()) > int(max_exp):
+        return True, "lease-expired"
+    allowed = ov.get("allowed_scopes")
+    if allowed is not None and required_scope is not None and required_scope not in allowed:
+        return True, "scope-dropped"
+    return False, "ok"
+
+
+def revoke(agent_id, action, ttl=None, obs_key=None):
+    """Obs-plane client: apply one revocation step at the STS (shorten_lease |
+    drop_scopes | revoke | reset). Returns the HTTP status, or None on failure."""
+    import outbound
+    try:
+        resp = outbound.post(
+            f"{STS_URL}/revoke",
+            action="sts_revoke",
+            json={"agent_id": agent_id, "action": action, "ttl": ttl},
+            headers={"X-Obs-Key": obs_key or OBS_ADMIN_KEY},
+            timeout=3,
+        )
+        return resp.status_code
+    except Exception:
+        return None
 
 
 # ── Client side ──────────────────────────────────────────────────────────────
@@ -102,6 +159,10 @@ def verify(token, required_scopes=None):
         have = set(claims.get("scopes") or [])
         if not set(required_scopes).issubset(have):
             return False, claims, "insufficient-scope"
+    # Honour live revocation for the token's subject (next-check semantics).
+    blocked, reason = subject_blocked(claims.get("agent_id"), required_scope=(list(required_scopes)[0] if required_scopes else None))
+    if blocked:
+        return False, claims, reason
     return True, claims, "ok"
 
 

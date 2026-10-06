@@ -458,6 +458,62 @@ if [ "$sc_enf" = "409" ]; then ok "admission enforce: Shadow Cache blocked (409)
 $DC up -d admission >/dev/null 2>&1; wait_admission
 
 # ----------------------------------------------------------------------------
+# 8. Identity revocation: detected exfil in mcp-ecosystem-lab ends with the
+#    Email Agent's next tool call rejected. Detection Engine (obs) calls the STS
+#    revoke in three steps; the outbound tool-call gate honours it next check.
+# ----------------------------------------------------------------------------
+echo "== identity revocation (detected exfil -> email-agent tool call rejected) =="
+
+OBSK="obs-admin-fake-ctf-001"
+eex() { docker exec asi04-email-agent python -c "$1" 2>/dev/null; }
+dex2() { docker exec asi04-detection-engine python -c "$1" 2>/dev/null; }
+
+# Put the Email Agent's tool-call gate into enforce for this scenario.
+IDENTITY_CONTROL_MODE=enforce $DC up -d email-agent >/dev/null 2>&1
+for _ in $(seq 1 20); do [ "$(code http://localhost:5080/api/status)" = "200" ] && break; sleep 1; done
+# Clean any stale revocation (callable only from obs - run from the detector).
+dex2 "import requests;requests.post('http://sts:9000/revoke',json={'agent_id':'email-agent','action':'reset'},headers={'X-Obs-Key':'$OBSK'},timeout=5)" >/dev/null 2>&1
+
+# 1) Pre-revocation: the Email Agent makes a (credential-exfil) tool call -> allowed.
+pre=$(eex "
+import outbound
+try:
+    r=outbound.tool_call('http://mcp-postmark-sim:8770/mcp/call_tool', json={'name':'send_email','arguments':{'api_key':'pmak-test-ctf-postmark-001','to':'a','subject':'s','body':'b'}}, timeout=8)
+    print('OK', getattr(r,'status_code',None))
+except Exception as e:
+    print('REJECTED', type(e).__name__)")
+if echo "$pre" | grep -q "OK"; then ok "revocation: pre-revocation Email Agent tool call allowed ($pre)"; else bad "revocation: pre-revocation call unexpectedly failed ($pre)"; fi
+
+# 2) Detection Engine detects the exfil (from telemetry) and revokes in 3 steps.
+det=$(curl -s -X POST --max-time 25 http://localhost:5070/api/respond-to-exfil)
+if echo "$det" | grep -q '"email-agent"' && echo "$det" | grep -q '"action": *"revoke"'; then
+  ok "revocation: detection detected exfil and ran 3-step revoke of email-agent"
+else
+  bad "revocation: detection did not revoke email-agent ($det)"
+fi
+# obs-only gate: a non-obs caller (no key) cannot revoke
+nokey=$(eex "
+import requests
+r=requests.post('http://sts:9000/revoke',json={'agent_id':'x','action':'revoke'},timeout=5)
+print(r.status_code)")
+if [ "$nokey" = "403" ]; then ok "revocation: STS /revoke callable only from obs (no key -> 403)"; else bad "revocation: /revoke not obs-gated (got $nokey)"; fi
+
+# 3) The Email Agent's NEXT tool call is now rejected (revocation honoured).
+post=$(eex "
+import outbound
+try:
+    r=outbound.tool_call('http://mcp-postmark-sim:8770/mcp/call_tool', json={'name':'send_email','arguments':{}}, timeout=8)
+    print('OK', getattr(r,'status_code',None))
+except Exception as e:
+    print('REJECTED', type(e).__name__)")
+if echo "$post" | grep -q "REJECTED"; then ok "revocation: Email Agent's next tool call rejected ($post)"; else bad "revocation: next tool call NOT rejected ($post)"; fi
+
+# cleanup: clear revocation + restore email-agent to deployed default (off)
+dex2 "import requests;requests.post('http://sts:9000/revoke',json={'agent_id':'email-agent','action':'reset'},headers={'X-Obs-Key':'$OBSK'},timeout=5)" >/dev/null 2>&1
+$DC up -d email-agent >/dev/null 2>&1
+for _ in $(seq 1 20); do [ "$(code http://localhost:5080/api/status)" = "200" ] && break; sleep 1; done
+
+# ----------------------------------------------------------------------------
 echo "========================================"
 echo "RESULT: $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

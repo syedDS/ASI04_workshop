@@ -53,3 +53,13 @@
 - Catches Rug-Pull (post-approval schema drift) and Shadow Cache (route drift + untrusted-origin publisher). fake-pypi (pip) and RAG ingest have upstream routes available but are not repointed (pip protocol / ingest shape deferred).
 - smoke.sh: Rug-Pull and Shadow Cache are logged in monitor (served, 200) and blocked in enforce (409), driven through admission from the email-agent.
 - VERIFIED: `scripts/smoke.sh --no-up` = 53 passed, 0 failed, 0 skipped. No host ports changed (admission is control-plane-internal).
+
+## Phase: STS revocation + incident response (2026-10-05)
+
+- STS: added `/revoke` (callable only from obs - gated by OBS_ADMIN_KEY) with actions shorten_lease | drop_scopes | revoke | reset, and read-only `/revocations`. STS now also on the `obs` network so obs-plane callers reach it.
+- shared/identity.py: added a `Revoked` exception, an obs-plane `revoke()` client, `subject_blocked()` (queries `/revocations`, no cache - next-check semantics), and made `verify()` honour live revocation for the token's subject.
+- shared/outbound.py: `tool_call` now consults identity when CONTROL_MODE != off - monitor logs, enforce raises `Revoked` so the caller's tool call is rejected. (Option A: no email-agent code edit.)
+- Detection Engine: `POST /api/respond-to-exfil` detects a credential-exfil tool call in mcp-ecosystem-lab from telemetry and escalates shorten_lease -> drop_scopes -> revoke via the STS.
+- Compose: STS +obs +OBS_ADMIN_KEY; email-agent gets CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off} + CONTROL_STS_URL + `sts` in NO_PROXY; detection gets OBS_ADMIN_KEY + CONTROL_STS_URL + `sts` in NO_PROXY. Deployed default off (no behaviour change / no per-call STS lookups).
+- smoke.sh: pre-revocation tool call allowed; detection detects + 3-step revokes email-agent; `/revoke` is obs-only (403 without key); the Email Agent's next tool call is rejected.
+- VERIFIED: `scripts/smoke.sh --no-up` = 57 passed, 0 failed, 0 skipped. No host ports changed.

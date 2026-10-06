@@ -28,6 +28,14 @@ app = Flask(__name__)
 SIGNING_KEY = os.getenv("STS_SIGNING_KEY", "sts-fake-signing-key-ctf-001").encode()
 DEFAULT_TTL = int(os.getenv("STS_DEFAULT_TTL", "120"))
 MAX_TTL = int(os.getenv("STS_MAX_TTL", "900"))
+# Shared secret proving a /revoke caller is on the obs plane (held only by the
+# Detection Engine). Fake, non-functional CTF value.
+OBS_ADMIN_KEY = os.getenv("OBS_ADMIN_KEY", "obs-admin-fake-ctf-001")
+SHORT_LEASE = int(os.getenv("STS_SHORT_LEASE", "5"))
+
+# Per-subject revocation overrides, applied by verifiers on their next check:
+#   {agent_id: {"max_exp": int|None, "allowed_scopes": list|None, "revoked": bool}}
+_overrides = {}
 
 
 def _b64encode(data):
@@ -75,6 +83,43 @@ def introspect():
     if claims.get("exp", 0) < int(time.time()):
         return jsonify({"active": False, "reason": "expired", "claims": claims})
     return jsonify({"active": True, "claims": claims})
+
+
+@app.route("/revoke", methods=["POST"])
+def revoke():
+    """Apply a revocation step to a subject. Callable only from the obs plane:
+    the caller must present the obs admin key (held only by the Detection
+    Engine). The Detection Engine escalates in three steps - shorten_lease,
+    drop_scopes, revoke - and `reset` clears the override."""
+    if request.headers.get("X-Obs-Key", "") != OBS_ADMIN_KEY:
+        return jsonify({"error": "revoke is callable only from the obs plane"}), 403
+    body = request.get_json(force=True, silent=True) or {}
+    agent_id = body.get("agent_id")
+    action = (body.get("action") or "").lower()
+    if not agent_id:
+        return jsonify({"error": "agent_id required"}), 400
+    ov = _overrides.setdefault(agent_id, {"max_exp": None, "allowed_scopes": None, "revoked": False})
+    if action == "shorten_lease":
+        ov["max_exp"] = int(time.time()) + int(body.get("ttl") or SHORT_LEASE)
+    elif action == "drop_scopes":
+        ov["allowed_scopes"] = []
+    elif action == "revoke":
+        ov["revoked"] = True
+    elif action == "reset":
+        _overrides.pop(agent_id, None)
+        ov = {"max_exp": None, "allowed_scopes": None, "revoked": False}
+    else:
+        return jsonify({"error": f"unknown action '{action}'"}), 400
+    print(f"[sts] revoke agent={agent_id} action={action} -> {ov}", flush=True)
+    return jsonify({"ok": True, "agent_id": agent_id, "action": action, "override": ov})
+
+
+@app.route("/revocations")
+def revocations():
+    """Current revocation override for a subject, consulted by verifiers on each
+    check. Read-only; returns an empty override when nothing is set."""
+    agent_id = request.args.get("agent_id", "")
+    return jsonify(_overrides.get(agent_id, {"max_exp": None, "allowed_scopes": None, "revoked": False}))
 
 
 @app.route("/health")
