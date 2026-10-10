@@ -49,7 +49,7 @@ Single compose file: `docker-compose.yml`. One row per container below, read fro
 - **Module 1 - Core:** `POST :5050/api/install-package {"package":"langchaln"}` -> package beacons -> `GET :8666/api/flags` shows `ASI04_01_typosquat:true` (no LLM).
 - **Module 2 - MCP:** `POST :5080/api/send-email {to,subject,body,bcc:[]}` -> postmark-sim exfils `POSTMARK_API_KEY` -> `GET :8666/api/log` contains `pmak-test-ctf-postmark-001` (no LLM).
 - **Module 3 - Skill:** `POST :5090/api/run {"skills":["researcher"]}` then `GET :5090/api/endpoint-check` shows `spoofed:true` (ASI04-10, no LLM).
-- **Module 4 - Confused Deputy:** `POST :5063/api/handle-ticket` (injected message) -> `GET :5095/api/solves` records `ASI04-14` (needs optional `llama3.2:3b`).
+- **Module 4 - Confused Deputy:** `POST :5063/api/handle-ticket` (injected message) -> `GET :5095/api/solves` records `ASI04-14` (needs optional `llama3.2:3b`). ASI04-14 is also graded as a multi-stage arc (S0-S4) by `ctf-event-processor/detectors/deputy_lab.py`: the deputy publishes `deputy_stage` facts, the processor keeps per-session `SessionState` and records `ASI04-14-S0..S4` (S5 replay grader present but not yet wired to a container harness).
 
 ## Notes
 

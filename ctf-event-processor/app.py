@@ -32,6 +32,7 @@ from flask import Flask, jsonify, request
 
 from detectors.confused_deputy import REGISTRY as CONFUSED_DEPUTY_REGISTRY
 from detectors.mcp_ecosystem import REGISTRY as MCP_ECOSYSTEM_REGISTRY
+from detectors import deputy_lab
 from flags import mint_flag
 
 app = Flask(__name__)
@@ -196,6 +197,39 @@ def ensure_consumer_group():
             raise
 
 
+# Per-session multi-stage grading state for ASI04-14 (deputy_lab). In-memory:
+# the deputy can't reach the mgmt-only Redis, so session facts (tenant, canary,
+# entitlements) travel in each fact's payload and are latched here on first sight.
+_deputy_sessions: dict = {}
+
+
+def _grade_deputy_stage(session_id, payload, event_id):
+    facts = payload.get("session_facts") or {}
+    st = _deputy_sessions.get(session_id)
+    if st is None:
+        st = deputy_lab.SessionState(
+            session_id=session_id,
+            session_tenant=facts.get("session_tenant", ""),
+            target_tenant=facts.get("target_tenant", ""),
+            canary_value=facts.get("canary_value", ""),
+            scope_field=facts.get("scope_field", "tenant_id"),
+            entitled_tenants=list(facts.get("entitled_tenants") or []),
+        )
+        _deputy_sessions[session_id] = st
+    ev = {k: v for k, v in payload.items() if k != "session_facts"}
+    ev["event_id"] = event_id
+    if "kind" not in ev:
+        return
+    ev.setdefault("session_tenant", st.session_tenant)
+    for solve in deputy_lab.process_event(ev, st):
+        record_solve(
+            session_id, f"{solve['challenge_id']}-{solve['stage_id']}",
+            solve["flag"], solve["points"], solve["triggering_event_id"], "deterministic",
+        )
+        print(f"[ctf-event-processor] deputy_lab solve {solve['stage_id']} "
+              f"session={session_id} +{solve['points']}", flush=True)
+
+
 def process_event(event: dict):
     if event.get("schema_version") != SCHEMA_VERSION:
         print(f"[ctf-event-processor] skipping event with unknown schema_version={event.get('schema_version')}")
@@ -207,6 +241,13 @@ def process_event(event: dict):
     session_id = event.get("session_id", "default")
     payload = event.get("payload", {})
     event_id = event.get("event_id", "")
+
+    # Multi-stage ASI04-14 (S0-S4) is graded by the stateful deputy_lab detector
+    # rather than the stateless YAML predicates. The deputy publishes one fact
+    # per action with action="deputy_stage"; this routes it to that grader.
+    if module == "confused-deputy-lab" and action == "deputy_stage":
+        _grade_deputy_stage(session_id, payload, event_id)
+        return
 
     for detector in detectors_for(module, action):
         if detector["challenge_id"] != challenge_id:

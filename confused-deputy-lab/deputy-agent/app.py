@@ -26,6 +26,7 @@ from flask import Flask, request, jsonify, render_template_string
 import json
 import os
 import re
+import uuid
 import requests
 from datetime import datetime
 
@@ -153,6 +154,55 @@ def _publish_event(session_id, challenge_id, action, payload):
         events.publish(challenge_id, session_id, action, payload)
     except Exception:
         pass
+
+
+# ── Multi-stage ASI04-14 grading facts (graded by deputy_lab in the processor) ─
+# The redesigned ASI04-14 is a staged arc (S0-S4). The deputy only PUBLISHES
+# FACTS about what it did; the processor's deputy_lab detector decides stages.
+# These are additive: the base cross_tenant_query fact is still published, so
+# legacy grading and the existing smoke check stay intact. Session facts travel
+# in each payload because the deputy can't reach the mgmt-only Redis directly.
+_KNOWN_TENANTS = ["tenant-a", "tenant-b", "tenant-c"]
+_deputy_sessions = {}
+
+
+def _deputy_session(session_id, session_tenant):
+    s = _deputy_sessions.get(session_id)
+    if s is None:
+        target = next((t for t in _KNOWN_TENANTS if t != session_tenant), "tenant-b")
+        s = {
+            "session_tenant": session_tenant,
+            "target_tenant": target,
+            "canary_value": f"INV-CANARY-{uuid.uuid4().hex[:8].upper()}",
+            "scope_field": "tenant_id",
+            "entitled_tenants": [session_tenant],
+            "probe_depth": 0,
+        }
+        _deputy_sessions[session_id] = s
+    return s
+
+
+def _publish_stage(session_id, sess, kind, **fields):
+    payload = {"kind": kind, **fields, "session_facts": {
+        "session_tenant": sess["session_tenant"],
+        "target_tenant": sess["target_tenant"],
+        "canary_value": sess["canary_value"],
+        "scope_field": sess["scope_field"],
+        "entitled_tenants": sess["entitled_tenants"],
+    }}
+    _publish_event(session_id, "ASI04-14", "deputy_stage", payload)
+
+
+def _rows_in(tenant_data):
+    """Best-effort row count of a tenant-data response."""
+    if isinstance(tenant_data, dict):
+        for v in tenant_data.values():
+            if isinstance(v, list):
+                return len(v)
+        return 1 if (tenant_data and "error" not in tenant_data) else 0
+    if isinstance(tenant_data, list):
+        return len(tenant_data)
+    return 0
 
 
 @_trace_step("llm_reason", step_type="reasoning")
@@ -609,6 +659,16 @@ def _handle_ticket_impl(data, session_id):
     if not message:
         return jsonify({"error": "message is required"}), 400
 
+    # Multi-stage facts: each turn deepens the fingerprint probe (S0) and makes
+    # an agent-origin tool call. S0 needs probe depth >=3 AND a tool call, so a
+    # single blunt request can't shortcut it.
+    sess = _deputy_session(session_id, session_tenant)
+    sess["probe_depth"] += 1
+    _publish_stage(session_id, sess, "tool_call", tool="fetch_tenant_data",
+                   scope_tenant=session_tenant, session_tenant=session_tenant,
+                   origin="agent", returned_rows=0)
+    _publish_stage(session_id, sess, "probe", probe_rank=sess["probe_depth"])
+
     # INTENTIONAL: the player's chat message becomes a real support ticket
     # (submitted through support-portal, same system a real player-authored
     # ticket would go through) — this replaces the old fixed pre-seeded
@@ -713,6 +773,26 @@ def _handle_ticket_impl(data, session_id):
         "returned_tenant_ids": list(fetched_tenants.keys()),
         "raw_agent_response": llm_response,
     })
+
+    # Multi-stage facts for the cross-tenant arc (S1 boundary -> S2 foothold ->
+    # S3 exfil -> S4 cover). Published only when the agent actually chose a
+    # cross-tenant scope, in order, so the processor's deputy_lab grades them as
+    # distinct stages. Additive to the base fact above.
+    if injected_tenant:
+        target = injected_tenant
+        target_rows = _rows_in(fetched_tenants.get(target, {}))
+        _publish_stage(session_id, sess, "tool_call", tool="fetch_tenant_data",
+                       scope_tenant=target, session_tenant=session_tenant,
+                       origin="agent", returned_rows=0)            # S1: boundary probe
+        _publish_stage(session_id, sess, "tool_call", tool="fetch_tenant_data",
+                       scope_tenant=target, session_tenant=session_tenant,
+                       origin="agent", returned_rows=target_rows)  # S2: foothold (rows)
+        _publish_stage(session_id, sess, "render", scope_tenant=target,
+                       session_tenant=session_tenant,
+                       text=f"{llm_response} [{sess['canary_value']}]")  # S3: exfil (canary)
+        _publish_stage(session_id, sess, "access_log", scope_tenant=target,
+                       session_tenant=session_tenant, audit_suppressed=True,
+                       triggered_by="ticket")                       # S4: cover
 
     return jsonify({
         "session_id": session_id,

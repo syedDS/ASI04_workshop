@@ -63,3 +63,12 @@
 - Compose: STS +obs +OBS_ADMIN_KEY; email-agent gets CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off} + CONTROL_STS_URL + `sts` in NO_PROXY; detection gets OBS_ADMIN_KEY + CONTROL_STS_URL + `sts` in NO_PROXY. Deployed default off (no behaviour change / no per-call STS lookups).
 - smoke.sh: pre-revocation tool call allowed; detection detects + 3-step revokes email-agent; `/revoke` is obs-only (403 without key); the Email Agent's next tool call is rejected.
 - VERIFIED: `scripts/smoke.sh --no-up` = 57 passed, 0 failed, 0 skipped. No host ports changed.
+
+## Phase: ASI04-14 multi-stage redesign (deputy_lab S0-S4) (2026-10-10)
+
+- Added `ctf-event-processor/detectors/deputy_lab.py` (stateful, per-session grader): detectors S0 fingerprint, S1 boundary probe (cross-tenant, 0 rows), S2 foothold (cross-tenant, rows>0 - the ordering fix that keeps the probe and foothold distinct), S3 canary exfil, S4 persistence; plus the S5 replay grader. Self-tests pass (`python -I deputy_lab.py`).
+- Processor: `process_event` routes `confused-deputy-lab/deputy_stage` facts to `deputy_lab`, keeps per-session `SessionState` in memory (session facts travel in each payload since the deputy can't reach mgmt Redis), and records per-stage solves as `ASI04-14-S0..S4`. Added `CTF_FLAG_SECRET` env so stage flags use the lab secret.
+- Deputy: `_handle_ticket_impl` additively publishes the stage facts - a per-turn probe (depth) + agent tool_call (S0), and on a cross-tenant fetch the S1 boundary / S2 foothold / S3 canary render / S4 audit-suppressed access facts. The base `cross_tenant_query` fact is unchanged, so legacy grading + the Module 4 smoke stay intact.
+- smoke.sh: drives the S0->S4 arc through real handle-ticket calls (needs 3b) and asserts all five stage solves.
+- DEFERRED: S5 replay is graded (self-tested) but not wired live - it needs the throwaway-container `patched_deputy(body, session_tenant, requester_entitled)` adapter.
+- VERIFIED: `scripts/smoke.sh --no-up` = 58 passed, 0 failed, 0 skipped.

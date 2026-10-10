@@ -698,6 +698,9 @@ services:
       # INTENTIONAL: fake/non-functional HMAC key (see flags.py) — only this
       # service ever mints a flag value, so only it needs this.
       - FLAG_SECRET=ctf-fake-flag-hmac-secret-e04
+      # deputy_lab (multi-stage ASI04-14) mints its own stage flags; give it the
+      # same lab secret so stage flags are consistent with the rest.
+      - CTF_FLAG_SECRET=ctf-fake-flag-hmac-secret-e04
       - CONTROL_MODE=enforce
       - CTF_EVENT_HMAC_KEYS=deputy-agent:ctf-fake-hmac-deputy-agent-001,detection-engine:ctf-fake-hmac-detection-engine-002,email-agent:ctf-fake-hmac-email-agent-003,rugpull-mcp:ctf-fake-hmac-rugpull-mcp-004
     volumes:
