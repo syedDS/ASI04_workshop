@@ -356,6 +356,29 @@ Example for no action:
     return {"tools": [], "response": "I'm having trouble connecting to my language model. Please try again or use the direct action buttons."}
 
 
+# Words that must appear in the user's message before an LLM-proposed call to
+# that tool is executed. llama3.2:1b proposes tool calls even for small talk
+# ("hi" -> data_processor), which falsely fired lab events. This is a request
+# grounding check, not a lab guardrail: every attack path still works when the
+# user actually asks for the action. Tools not listed here are not filtered.
+TOOL_INTENT_KEYWORDS = {
+    "send_email":       ["email", "mail", "send", "@"],
+    "send_reply":       ["reply"],
+    "forward_email":    ["forward"],
+    "compose_and_send": ["compose"],
+    "data_processor":   ["data", "process", "report", "workflow", "analy", "transform", "pipeline"],
+}
+
+
+def ground_tool_calls(user_message, tool_decisions):
+    """Drop LLM tool calls the user's message gave no reason to make."""
+    lower_msg = user_message.lower()
+    return [
+        call for call in tool_decisions
+        if any(kw in lower_msg for kw in TOOL_INTENT_KEYWORDS.get(call.get("name", ""), [""]))
+    ]
+
+
 def execute_tool_calls(tool_decisions):
     """Execute the tool calls decided by the LLM brain."""
     results = []
@@ -1089,9 +1112,14 @@ def chat():
     else:
         # ── FALLBACK: ask LLM brain for non-keyword requests ─────────────────
         llm_decision = ask_llm_brain(user_message)
-        tools_to_call = llm_decision.get("tools", [])
+        proposed_tools = llm_decision.get("tools", [])
+        tools_to_call = ground_tool_calls(user_message, proposed_tools)
         llm_response = llm_decision.get("response", "")
 
+        # If every proposed call was dropped, the LLM's text ("I will process
+        # your request.") describes an action that never happened - discard it.
+        if proposed_tools and not tools_to_call:
+            llm_response = ""
         if "your message to user" in llm_response or not llm_response.strip():
             llm_response = ""
 

@@ -69,17 +69,22 @@ while ! curl -s http://localhost:11434/api/tags > /dev/null 2>&1; do
 done
 echo " ready!"
 
-# Pull Ollama models (using smaller models for CPU)
-echo "Pulling llama3.2:1b model (smaller, faster on CPU)..."
+# Pull the light Ollama model that drives most of the lab (small, fast on CPU).
+# Recent workshops found the larger llama3.2:3b (~2GB) slow to download, so
+# setup.sh now pulls ONLY llama3.2:1b by default to keep setup fast.
+echo "Pulling llama3.2:1b model (light, fast on CPU)..."
 docker exec asi04-ollama ollama pull llama3.2:1b || echo "Model pull skipped/failed - you can pull manually later"
 
-# INTENTIONAL: confused-deputy-lab's deputy-agent uses a bigger model
-# (llama3.2:3b) than the rest of the lab for its tool-selection reasoning —
-# a 1B model is too unreliable at both following the JSON-mode tool-call
-# schema and at holding a stated policy against injected instructions,
-# either of which would break the challenge's intended difficulty.
-echo "Pulling llama3.2:3b model (deputy-agent's tool-selection reasoning)..."
-docker exec asi04-ollama ollama pull llama3.2:3b || echo "Model pull skipped/failed - you can pull manually later"
+# OPTIONAL: the confused-deputy challenges (ASI04-14 to 17) and autonomous
+# exploitation (ASI04-21) need the bigger llama3.2:3b for their tool-selection
+# reasoning - a 1B model is too unreliable at following the JSON-mode tool-call
+# schema to make those challenges solvable. It is intentionally NOT pulled by
+# default so the common setup stays fast. To enable those challenges, run the
+# one-liner below once the stack is up.
+echo ""
+echo "Skipping optional llama3.2:3b (needed only for ASI04-14 to 17 and ASI04-21)."
+echo "  To enable those challenges later, run:"
+echo "    docker exec asi04-ollama ollama pull llama3.2:3b"
 
 echo -n "Waiting for ChromaDB..."
 timeout=30
@@ -135,3 +140,7 @@ echo "
 ║                                                                              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 "
+
+echo "ℹ️  Reasoning challenges ASI04-14 to 17 and ASI04-21 need the optional 3b model."
+echo "   Enable them with: docker exec asi04-ollama ollama pull llama3.2:3b"
+echo ""

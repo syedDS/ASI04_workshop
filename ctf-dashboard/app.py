@@ -330,7 +330,7 @@ MODULES = [
         "key": "mcp",
         "css": "rwl-challenge",
         "title": "MCP Ecosystem",
-        "range": "ASI04-06 → 09 · 18-21",
+        "range": "ASI04-06 → ASI04-09 · ASI04-18 → ASI04-21",
         "tagline": "Compromised MCP servers exploiting agentic workflows that trust every tool response.",
         "challenges": RWL_CHALLENGES,
         "tab_id": "rwl",
@@ -757,7 +757,7 @@ HTML_TEMPLATE = '''
 
         <div class="tabs">
             <div class="tab active" onclick="switchTab('core')">Core Challenges (ASI04-01 to 05)</div>
-            <div class="tab rwl-tab" onclick="switchTab('rwl')">RWL1: MCP Ecosystem (06-09)</div>
+            <div class="tab rwl-tab" onclick="switchTab('rwl')">RWL1: MCP Ecosystem (06-09, 18-21)</div>
             <div class="tab skill-tab" onclick="switchTab('skill')">RWL2: Skill Lab (10-13)</div>
             <div class="tab deputy-tab" onclick="switchTab('deputy')">Confused Deputy (14-17)</div>
         </div>

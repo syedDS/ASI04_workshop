@@ -1,39 +1,76 @@
-# ── Solutions & Instructor-Only Files (never for participants) ────────────────
-# Unanchored names match at ANY depth, so these cover the repo root AND every
-# module (skill-lab/, mcp-ecosystem-lab/, confused-deputy-lab/, ...). Both
-# cases are listed so this holds on case-sensitive filesystems too.
+# Only participant-facing files belong in this repo: lab source, docker-compose,
+# setup.sh, README / WORKSHOP_INSTRUCTIONS, per-module READMEs, LICENSE,
+# security.md. Everything below is instructor-only, internal, generated, or
+# local, and must never be committed.
+#
+# NOTE: .gitignore does not untrack files that are already committed. If a path
+# here still shows up in `git ls-files`, remove it from the index with
+# `git rm -r --cached <path>` (the local copy is kept).
+#
+# Unanchored names match at ANY depth (repo root and every module). Case
+# variants are listed so this holds on case-sensitive filesystems too.
+
+# ── Solutions & walkthroughs (instructor-only) ─────────────────────────────────
 SOLUTION.md
 solution.md
 Solution.md
+SOLUTIONS.md
+solutions.md
+*.solution.md
+*-solution.md
+*_solution.md
+walkthrough*.md
+WALKTHROUGH*.md
 NEGATIVE-TESTS.md
 
-# Facilitator / instructor-only operational docs
+# ── Facilitator / deployment infrastructure (instructor-only) ──────────────────
 FACILITATOR_RUNBOOK.md
+aws-deploy/
+.github/workflows/build-ami.yml
 
-# Internal planning & infra notes (not needed to run the lab)
+# ── Design, architecture & planning docs (internal) ────────────────────────────
+/docs/
+DESIGN.md
+design.md
+*-design.md
+*_design.md
+ARCHITECTURE.md
+architecture.md
+PLAN.md
+plan.md
+*-plan.md
+*_plan.md
+*-plan.txt
+TODO.md
+NOTES.md
+notes.md
 aws-deployment-plan.md
 infrastructure.md
-
-# Accidental duplicates from re-downloads (e.g. "README (1).md")
-* (1).md
-* (2).md
-
-# Stray screenshots / scratch images committed by mistake
-1788951368726.jpg
-
-# Developer scratch / planning notes (never for participants)
-issues.txt
 infra-plan
 infra-plan.txt
+
+# ── Developer scratch ──────────────────────────────────────────────────────────
+issues.txt
 idea
 idea.txt
 page_test.html
 _UL
-"Defcon demo lab submission.txt"
 Defcon demo lab submission.txt
-SOLUTION.md
+ss/
+# Accidental duplicates from re-downloads (e.g. "README (1).md")
+* (1).*
+* (2).*
+# Stray screenshots / scratch images
+1788951368726.jpg
 
-# ── Secrets & Credentials ──────────────────────────────────────────────────────
+# ── AI assistant & local tooling state ─────────────────────────────────────────
+CLAUDE.md
+claude.md
+.claude/
+.remember/
+memory/
+
+# ── Secrets & credentials ──────────────────────────────────────────────────────
 .env
 .env.*
 *.pem
@@ -43,38 +80,32 @@ SOLUTION.md
 *.pfx
 *.cer
 
-# ── Runtime / Generated Data ───────────────────────────────────────────────────
-# Exfiltrated data collected during lab sessions
+# ── Runtime / generated data ───────────────────────────────────────────────────
+# Exfiltrated data collected during lab sessions (the CTF scoreboard)
 attacker-server/collected/
-
-# Docker-managed volumes (populated at runtime, not source code)
+# Docker-managed volumes
 ollama-data/
 chroma-data/
 redis-data/
-
-# SQLite and other local databases created at runtime
+# Local databases created at runtime
 *.db
 *.sqlite
 *.sqlite3
+# Pre-built malicious packages are generated at setup time
+legitimate-packages/packages/**/*.tar.gz
+legitimate-packages/packages/**/*.whl
 
-# ── Python Artifacts ───────────────────────────────────────────────────────────
+# ── Python artifacts ───────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]
-*.pyo
-*.pyd
 *.egg-info/
 *.egg
 dist/
 build/
 .eggs/
-
-# Virtual environments
 venv/
 .venv/
 env/
-.env/
-
-# Test & type-check caches
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -83,12 +114,7 @@ env/
 *.log
 logs/
 
-# ── Packages ───────────────────────────────────────────────────────────────────
-# Pre-built malicious packages are generated at setup time, not stored in git
-legitimate-packages/packages/**/*.tar.gz
-legitimate-packages/packages/**/*.whl
-
-# ── OS Artifacts ───────────────────────────────────────────────────────────────
+# ── OS artifacts ───────────────────────────────────────────────────────────────
 .DS_Store
 .DS_Store?
 ._*
@@ -96,7 +122,7 @@ Thumbs.db
 ehthumbs.db
 desktop.ini
 
-# ── IDE & Editor Files ─────────────────────────────────────────────────────────
+# ── IDE & editor files ─────────────────────────────────────────────────────────
 .vscode/
 .idea/
 *.code-workspace
@@ -106,20 +132,9 @@ desktop.ini
 .project
 .classpath
 
-# ── Misc Temp Files ────────────────────────────────────────────────────────────
+# ── Misc temp files ────────────────────────────────────────────────────────────
 *.tmp
 *.temp
 *.bak
 *.orig
 node_modules/
-
-# ── AI Assistant Files ─────────────────────────────────────────────────────────
-claude.md
-CLAUDE.md
-.claude/
-memory/
-ss/
-SOLUTION.md
-
-
-aws-deploy/

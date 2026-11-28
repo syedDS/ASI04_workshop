@@ -3,7 +3,14 @@
 # ASI04 Lab - smoke test
 # Brings the stack up, checks every service's health, then exercises one
 # existing solve path per module. Prints one PASS/FAIL (or SKIP) line per check.
-# Changes no service code. Read-only against the running lab.
+# Changes no service code.
+#
+# The solve paths below reset the attacker log and plant real flags in it, and
+# the CTF dashboard scores from that log. To avoid wiping a player's progress
+# or awarding fake captures, the log (attacker-server/collected/) is
+# snapshotted first and restored on exit, then the attacker server is
+# restarted so its in-memory log reloads. Events sent while smoke is running
+# are discarded with the rest of the smoke data.
 #
 # Usage:
 #   scripts/smoke.sh            # up -d, wait, then run all checks
@@ -29,6 +36,29 @@ http_health() { # name url  -> PASS on 2xx/3xx
 
 DC="docker compose"
 $DC version >/dev/null 2>&1 || DC="docker-compose"
+
+# ----------------------------------------------------------------------------
+# 0. Snapshot the attacker log (CTF scoreboard source); restore it on exit
+# ----------------------------------------------------------------------------
+ATTACKER_LOG_DIR="attacker-server/collected"
+ATTACKER_LOG_SNAPSHOT=$(mktemp -d)
+mkdir -p "$ATTACKER_LOG_DIR"
+cp -a "$ATTACKER_LOG_DIR"/. "$ATTACKER_LOG_SNAPSHOT"/
+
+restore_attacker_log() {
+  find "$ATTACKER_LOG_DIR" -mindepth 1 -delete
+  cp -a "$ATTACKER_LOG_SNAPSHOT"/. "$ATTACKER_LOG_DIR"/
+  rm -rf "$ATTACKER_LOG_SNAPSHOT"
+  # The server keeps the log in memory and reloads it from disk on startup.
+  if docker restart asi04-attacker >/dev/null 2>&1; then
+    for _ in $(seq 1 20); do
+      [ "$(code http://localhost:8666/health)" = "200" ] && break
+      sleep 1
+    done
+  fi
+  echo "Attacker log restored ($(find "$ATTACKER_LOG_DIR" -name '*.json' | wc -l | tr -d ' ') entries)"
+}
+trap restore_attacker_log EXIT
 
 # ----------------------------------------------------------------------------
 # 1. Bring the stack up

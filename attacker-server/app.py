@@ -223,20 +223,43 @@ def dashboard():
             }
         </style>
         <script>
-            setTimeout(() => location.reload(), 5000);
+            // Live-update the entries in place instead of reloading the whole
+            // page. A full location.reload() every 5s tore down the DOM and
+            // snapped any open "Raw payload" <details> shut (the flicker that
+            // made the log unreadable). Here we only swap the entries when the
+            // data actually changed, and we re-open whatever payloads the
+            // participant had expanded.
+            async function refresh() {
+                try {
+                    const res = await fetch(location.href, { cache: 'no-store' });
+                    const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+                    const fresh = doc.getElementById('entries');
+                    const cur = document.getElementById('entries');
+                    if (fresh && cur && fresh.innerHTML !== cur.innerHTML) {
+                        const open = new Set(
+                            Array.from(cur.querySelectorAll('details.raw[open]')).map(d => d.id)
+                        );
+                        cur.innerHTML = fresh.innerHTML;
+                        open.forEach(id => { const d = document.getElementById(id); if (d) d.open = true; });
+                    }
+                    const fc = doc.getElementById('count'), cc = document.getElementById('count');
+                    if (fc && cc) cc.textContent = fc.textContent;
+                } catch (e) { /* ignore transient fetch errors; keep current view */ }
+            }
+            setInterval(refresh, 5000);
         </script>
     </head>
     <body>
         <h1>🎯 ASI04 Attacker Collection Server — Attack Trace</h1>
-        <p>Total captured: <strong>%d</strong> entries</p>
-        <p><em>Auto-refreshes every 5 seconds &middot; newest first &middot; click "Raw payload" on any entry for the full JSON</em></p>
+        <p>Total captured: <strong id="count">%d</strong> entries</p>
+        <p><em>Updates live every 5 seconds &middot; newest first &middot; click "Raw payload" on any entry for the full JSON (it stays open across updates)</em></p>
         <p>
             <span class="badge critical">CRITICAL</span> data actually left the system &nbsp;
             <span class="badge info">INFO</span> defensive/audit event &nbsp;
             <span class="badge neutral">NEUTRAL</span> routine tool activity
         </p>
         <hr>
-        %s
+        <div id="entries">%s</div>
     </body>
     </html>
     """
@@ -280,7 +303,7 @@ def dashboard():
                 ID: {entry['id']}
                 <span class="badge {severity}">{severity.upper()}</span>
                 <div class="headline {severity}">{icon} {headline}</div>
-                <details class="raw">
+                <details class="raw" id="raw-{entry['id']}">
                     <summary>Raw payload</summary>
                     <div class="data"><pre>{data_str}</pre></div>
                 </details>

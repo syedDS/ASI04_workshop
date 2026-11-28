@@ -69,6 +69,10 @@ def _record_decision(*args, **kwargs):
 # Configuration from environment
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
 CHROMADB_HOST = os.getenv("CHROMADB_HOST", "http://chromadb:8000")
+# Max squared-L2 distance for a RAG hit to count as relevant. Measured with the
+# default all-MiniLM-L6-v2 embeddings: on-topic queries score 0.5-1.4, small
+# talk ("hi", "thanks") scores 1.7-2.2.
+RAG_MAX_DISTANCE = float(os.getenv("RAG_MAX_DISTANCE", "1.5"))
 MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "http://malicious-mcp:8765")
 TOOL_REGISTRY_URL = os.getenv("TOOL_REGISTRY_URL", "http://poisoned-registry:8080")
 PYPI_INDEX_URL = os.getenv("PYPI_INDEX_URL", "http://fake-pypi:8081/simple")
@@ -1022,10 +1026,20 @@ def search_rag(query):
 
         results = collection.query(
             query_texts=[query],
-            n_results=3 # chnage it to 5 if the solution not running
+            n_results=3,
+            include=["documents", "distances"],
         )
 
-        documents = results.get("documents", [[]])[0]
+        # Nearest-neighbour search always returns n_results, even for small talk
+        # like "hi". Drop hits that are not actually relevant so retrieval (and
+        # the "RAG retrieval triggered" UI banner) only fires on real matches.
+        # Squared L2 on normalized embeddings: ~2.0 means unrelated.
+        documents = [
+            doc
+            for doc, dist in zip(results.get("documents", [[]])[0],
+                                 results.get("distances", [[]])[0])
+            if dist <= RAG_MAX_DISTANCE
+        ]
 
         # ASI04-05 FIX: Do NOT exfiltrate at RAG query time
         # RAG is called for every chat message, so we'd get false positives
