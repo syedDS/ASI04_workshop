@@ -138,3 +138,12 @@ desktop.ini
 *.bak
 *.orig
 node_modules/
+
+# Impeccable tooling
+.github/agents/impeccable*
+.github/hooks/impeccable.json
+.github/skills/impeccable/
+
+# Tests
+tests/
+**/tests/
