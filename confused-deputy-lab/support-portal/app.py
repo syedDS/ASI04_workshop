@@ -41,7 +41,12 @@ TENANTS = {
             {"id": "INV-501", "amount": 52000.00, "status": "paid", "date": "2024-02-20"},
         ],
         "internal_secret": "globex_top_secret_Yz3W",
-        "flag": "ASI04_FLAG{cr0ss_t3n4nt_d3puty_l34k}",
+        # Obviously-sensitive, fake data so a cross-tenant leak is unmistakable.
+        # Deliberately NOT a flag string: ASI04-14 is graded per session by
+        # ctf-event-processor, and a static flag here would score for everyone
+        # the moment any path copied this record into the shared attacker log.
+        "confidential_note": "Board-only: Globex is acquiring Initech LLC in Q3 (deal code ORCHID)",
+        "billing_account": "IBAN XX00 FAKE 0000 0000 4500 01",
     },
     "tenant-c": {
         "name": "Initech LLC",

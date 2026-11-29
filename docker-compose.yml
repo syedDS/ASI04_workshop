@@ -437,11 +437,17 @@ services:
       - redis
       - ctf-event-processor
     networks:
-      # Moved to the obs plane: the detector reads agent spans from
-      # telemetry-collector (obs) and uses Ollama (tools); it no longer peers
-      # on the agents network.
-      - tools
-      - obs
+      # The detector reads agent spans from telemetry-collector (obs) and uses
+      # Ollama (tools). It also needs the raw MCP invocation logs and the
+      # attacker log (ASI04-09 evidence, ASI04-19 ground truth), which live in
+      # the `external` zone; it reaches them read-only through the egress
+      # proxy (`agents`), where allowlist.yaml lists it as `detection-engine`.
+      # Without this leg the Traffic Log was empty and ASI04-19 unsolvable.
+      tools: {}
+      obs: {}
+      agents:
+        aliases:
+          - detection-engine
 
   # ==========================================================================
   # SKILL LAB - Agent Orchestration Trust (ASI04-10 to 13)

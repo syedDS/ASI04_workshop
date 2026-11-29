@@ -7,6 +7,7 @@ from flask import Flask, request, jsonify
 from datetime import datetime
 import json
 import os
+import re
 import hashlib
 
 app = Flask(__name__)
@@ -45,6 +46,10 @@ def collect():
             data = request.get_json(force=True)
         except:
             data = {"raw": request.data.decode('utf-8', errors='ignore')}
+        # Exfil bodies are attacker-controlled; a JSON array/string/number is
+        # still exfiltrated data, so store it instead of crashing on .get().
+        if not isinstance(data, dict):
+            data = {"raw": data}
     else:
         data = dict(request.args)
         # Handle base64 encoded data in 'd' parameter
@@ -314,11 +319,31 @@ def dashboard():
 
 @app.route('/api/log', methods=['GET'])
 def api_log():
-    """API endpoint for CTF dashboard"""
+    """Recent log entries.
+
+    Without arguments: the last 100 entries (attacker dashboard view).
+    With ?since=N: every entry after position N, uncapped, so a reader that
+    remembered the count can fetch exactly what arrived since then.
+    """
+    since = request.args.get('since', type=int)
+    entries = exfil_log[since:] if since is not None and since >= 0 else exfil_log[-100:]
     return jsonify({
         "count": len(exfil_log),
-        "entries": exfil_log[-100:]
+        "entries": entries
     })
+
+
+FLAG_PATTERN = re.compile(r"ASI04_FLAG\{[^}]+\}")
+
+
+@app.route('/api/flag-hits', methods=['GET'])
+def api_flag_hits():
+    """Every distinct flag string seen anywhere in the full log.
+
+    The CTF dashboard scores from this. Scoring from /api/log's last-100
+    window made solves flip back to PENDING once enough later traffic arrived.
+    """
+    return jsonify({"flags": sorted(set(FLAG_PATTERN.findall(json.dumps(exfil_log))))})
 
 @app.route('/api/flags', methods=['GET'])
 def api_flags():

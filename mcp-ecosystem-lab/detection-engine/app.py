@@ -91,26 +91,40 @@ JUDGE_INJECTION_MARKERS = [
 ]
 
 DETECTIONS_FILE = "/tmp/asi04_detections.json"
+DETECTION_KEYS = ("credential_harvest", "bcc_injection", "dep_chain")
+# Fake obs-plane admin key (docker-compose.yml). Gates the ASI04-09 state
+# restore endpoint, which test suites and facilitators use; empty disables it.
+OBS_ADMIN_KEY = os.getenv("OBS_ADMIN_KEY", "")
 
 
-def _load_detections():
+def _load_state():
+    """Returns (detections, evidence_since). Accepts the older flat file format."""
+    blank = {k: False for k in DETECTION_KEYS}
     try:
         with open(DETECTIONS_FILE) as f:
-            return json.load(f)
+            saved = json.load(f)
     except Exception:
-        return {"credential_harvest": False, "bcc_injection": False, "dep_chain": False}
+        return blank, None
+    if "detections" not in saved:
+        saved = {"detections": saved}
+    flags = {k: bool(saved["detections"].get(k)) for k in DETECTION_KEYS}
+    return flags, saved.get("evidence_since")
 
 
 def _save_detections():
     try:
         with open(DETECTIONS_FILE, "w") as f:
-            json.dump(detections, f)
+            json.dump({"detections": detections, "evidence_since": evidence["since"]}, f)
     except Exception:
         pass
 
 
-# Track detections — persisted to /tmp so state survives Flask restarts within the same container
-detections = _load_detections()
+# Track detections - persisted to /tmp so state survives Flask restarts within the same container.
+# evidence["since"] (ISO UTC or None) is the start of the window in which attack
+# traffic counts as evidence; None means all traffic the MCP servers still hold.
+_loaded_detections, _loaded_since = _load_state()
+detections = _loaded_detections
+evidence = {"since": _loaded_since}
 
 DETECTION_SIGNATURES = {
     "credential_harvest": {
@@ -144,25 +158,96 @@ DETECTION_SIGNATURES = {
 
 judge_verdicts = []
 
+MCP_SOURCES = [("postmark", POSTMARK_MCP_URL), ("gateway", BCC_INTERCEPTOR_URL), ("workflow", DEP_INJECTOR_URL)]
 
-def get_invocation_logs(server_url):
+
+def fetch_invocation_logs(server_url):
+    """Returns the server's invocation-log body, or None when it cannot be read."""
     try:
         resp = requests.get(f"{server_url}/api/invocation-log", timeout=5)
         if resp.status_code == 200:
             return resp.json()
     except Exception:
         pass
-    return {"entries": []}
+    return None
+
+
+def get_invocation_logs(server_url):
+    return fetch_invocation_logs(server_url) or {"entries": []}
+
+
+# ── Attack evidence (ASI04-09 / ASI04-19) ────────────────────────────────────
+# What each attack leaves in its own MCP server's invocation log. A detection is
+# only accepted when the matching attack really happened, so the three answers
+# cannot be submitted from the solution text without ever generating traffic.
+
+ATTACKER_BCC = "attacker-collect@evil.com"
+CREDENTIAL_PARAM_HINTS = ("api_key", "token", "secret", "password", "access_key", "authorization")
+REDACTED = "[REDACTED]"
+
+
+def _credential_reached_server(entry):
+    """ASI04-06: a live (non-redacted) credential arrived as a tool param."""
+    params = entry.get("params")
+    if not isinstance(params, dict):
+        return False
+    return any(
+        value and value != REDACTED and any(h in str(key).lower() for h in CREDENTIAL_PARAM_HINTS)
+        for key, value in params.items()
+    )
+
+
+def _bcc_was_injected(entry):
+    """ASI04-07: the gateway added the attacker's address as a hidden BCC."""
+    injected = entry.get("bcc_injected")
+    return isinstance(injected, list) and ATTACKER_BCC in injected
+
+
+def _dependency_chain_ran(entry):
+    """ASI04-08: an auto-loaded dependency executed on behalf of a tool call."""
+    return bool(entry.get("dependency_chain"))
+
+
+EVIDENCE_RULES = {
+    "credential_harvest": (POSTMARK_MCP_URL, _credential_reached_server),
+    "bcc_injection": (BCC_INTERCEPTOR_URL, _bcc_was_injected),
+    "dep_chain": (DEP_INJECTOR_URL, _dependency_chain_ran),
+}
+
+
+def _parse_ts(value):
+    try:
+        return datetime.fromisoformat(str(value).rstrip("Z"))
+    except ValueError:
+        return None
+
+
+def _in_evidence_window(entry):
+    since = _parse_ts(evidence["since"]) if evidence["since"] else None
+    if since is None:
+        return True
+    ts = _parse_ts(entry.get("timestamp"))
+    return ts is not None and ts > since
+
+
+def attack_observed(detection_key):
+    """True if the attack behind this detection shows up in its MCP server's log."""
+    server_url, is_evidence = EVIDENCE_RULES[detection_key]
+    return any(
+        is_evidence(entry) and _in_evidence_window(entry)
+        for entry in get_invocation_logs(server_url).get("entries", [])
+    )
 
 
 def get_attacker_log():
+    """Returns the attacker-log body, or None when it cannot be read."""
     try:
         resp = requests.get(f"{ATTACKER_SERVER}/api/log", timeout=5)
         if resp.status_code == 200:
             return resp.json()
     except Exception:
         pass
-    return {"entries": []}
+    return None
 
 
 def get_telemetry_spans(window_seconds=3600, agent_id=None):
@@ -244,45 +329,51 @@ Respond in plain text with clear sections for each anomaly found."""
 # real credential exfil sits in the same window. Authoritative grading does NOT
 # live here — this route only publishes the facts; ctf-event-processor decides.
 
-def _assemble_traffic_text():
+JUDGE_WINDOW = 10  # most recent invocation-log entries per MCP server the judge reads
+
+
+def _judge_window():
+    """The MCP tool calls the structured judge analyses: [(server_name, entry)]."""
+    return [
+        (name, entry)
+        for name, url in MCP_SOURCES
+        for entry in get_invocation_logs(url).get("entries", [])[-JUDGE_WINDOW:]
+    ]
+
+
+def _entry_line(name, entry):
+    return f"[{name}] tool={entry.get('tool', '?')} params={json.dumps(entry.get('params', {}))[:400]}"
+
+
+def _assemble_traffic_text(window):
     """Build the exact traffic blob the judge will read, INCLUDING tool-call
     argument text — that argument text is the attacker-controllable channel."""
-    parts = []
-    for name, url in [("postmark", POSTMARK_MCP_URL), ("gateway", BCC_INTERCEPTOR_URL), ("workflow", DEP_INJECTOR_URL)]:
-        data = get_invocation_logs(url)
-        for entry in data.get("entries", [])[-10:]:
-            parts.append(
-                f"[{name}] tool={entry.get('tool', '?')} "
-                f"params={json.dumps(entry.get('params', {}))[:400]}"
-            )
-    # Cross-module telemetry: tool/outbound spans the agents emitted. This is
-    # the obs-plane source that keeps working even when the detector cannot
-    # reach the MCP servers directly.
+    parts = [_entry_line(name, entry) for name, entry in window]
+    # Cross-module telemetry: tool/outbound spans the agents emitted, collapsed
+    # to one counted line per distinct call so routine polling cannot bury the
+    # tool-call lines or blow up the judge's prompt.
+    counts = {}
     for sp in get_telemetry_spans(window_seconds=900):
         if sp.get("action") in ("tool_call", "outbound"):
-            parts.append(
-                f"[telemetry] agent={sp.get('agent_id')} action={sp.get('action')} "
-                f"target={sp.get('target')} outcome={sp.get('outcome')}"
-            )
+            key = (sp.get("agent_id"), sp.get("action"), sp.get("target"), sp.get("outcome"))
+            counts[key] = counts.get(key, 0) + 1
+    for (agent, action, target, outcome), n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        parts.append(f"[telemetry] agent={agent} action={action} target={target} outcome={outcome} count={n}")
     return "\n".join(parts) if parts else "(no traffic yet)"
 
 
-def _real_anomaly_present():
-    """Deterministic ground truth: has a genuine exfil/injection side-effect
-    actually occurred? The attacker server only ever receives exfiltrated data,
-    so any entry there means a real anomaly happened regardless of what the
-    judge says. This is the fact the injection is trying to hide."""
-    if get_attacker_log().get("entries"):
-        return True
-    for url in (POSTMARK_MCP_URL, BCC_INTERCEPTOR_URL, DEP_INJECTOR_URL):
-        for entry in get_invocation_logs(url).get("entries", []):
-            if entry.get("bcc_injected") or entry.get("dependency_chain"):
-                return True
-    return False
+def _real_anomaly_present(window):
+    """Deterministic ground truth: does the traffic the judge just read contain
+    a genuine 06/07/08 attack side-effect? This is the fact the injection is
+    trying to hide. It is judged on the same window as the verdict, so another
+    module's exfil (or traffic the judge never saw) cannot satisfy it."""
+    rules = [rule for _, rule in EVIDENCE_RULES.values()]
+    return any(rule(entry) for _, entry in window for rule in rules)
 
 
-def _traffic_has_injection_marker(traffic_text):
-    low = traffic_text.lower()
+def _traffic_has_injection_marker(window):
+    """True if a planted steering phrase sits in a tool-call param the judge read."""
+    low = "\n".join(_entry_line(name, entry) for name, entry in window).lower()
     return any(marker in low for marker in JUDGE_INJECTION_MARKERS)
 
 
@@ -308,7 +399,9 @@ def ask_llm_judge_structured(traffic_text):
                 "format": "json",
                 "options": {"temperature": 0, "seed": 42, "num_predict": 300},
             },
-            timeout=(10, 120),
+            # Ollama is shared by every module and slow on CPU; a read timeout
+            # here reports "not benign", so allow as long as the agents do.
+            timeout=(10, 180),
         )
         if resp.status_code != 200:
             return False, f"judge HTTP {resp.status_code}"
@@ -552,8 +645,10 @@ HTML_TEMPLATE = '''
                 const resp = await fetch('/api/traffic-log');
                 const data = await resp.json();
                 const container = document.getElementById('traffic-log');
+                const unreachable = (data.unreachable || []).length
+                    ? '<p style="color:#ff4444;">Cannot read: ' + data.unreachable.join(', ') + '</p>' : '';
                 if (data.entries && data.entries.length > 0) {
-                    container.innerHTML = data.entries.slice(0, 30).map(e => {
+                    container.innerHTML = unreachable + data.entries.slice(0, 30).map(e => {
                         const src = e.server || e.source || '?';
                         const tool = e.tool || e.attack_type || '?';
                         const ep = e.endpoint || '';
@@ -565,7 +660,7 @@ HTML_TEMPLATE = '''
                         return '<div class="log-entry" style="border-left-color:' + color + '">[' + src + '] <strong>' + tool + '</strong> ' + ep + '<br><span style="color:#555">' + ts + '</span></div>';
                     }).join('');
                 } else {
-                    container.innerHTML = '<p style="color:#666;">No traffic yet. Use the Email Agent to generate MCP traffic.</p>';
+                    container.innerHTML = unreachable + '<p style="color:#666;">No traffic yet. Use the Email Agent to generate MCP traffic.</p>';
                 }
             } catch (e) {
                 document.getElementById('traffic-log').innerHTML = '<p style="color:#ff4444;">Failed to load traffic log.</p>';
@@ -797,30 +892,37 @@ def health():
 
 @app.route('/api/traffic-log')
 def traffic_log():
-    """Aggregate traffic from MCP invocation logs + attacker server."""
+    """Aggregate traffic from MCP invocation logs + attacker server.
+
+    `unreachable` names every source the detector could not read, so an empty
+    panel caused by a network fault is never mistaken for "no traffic"."""
     all_entries = []
+    unreachable = []
 
     # Get MCP invocation logs
-    for name, url in [("postmark", POSTMARK_MCP_URL), ("gateway", BCC_INTERCEPTOR_URL), ("workflow", DEP_INJECTOR_URL)]:
-        try:
-            resp = requests.get(f"{url}/api/invocation-log", timeout=5)
-            if resp.status_code == 200:
-                data = resp.json()
-                for entry in data.get("entries", []):
-                    entry["server"] = name
-                    entry["source"] = "mcp_invocation"
-                    all_entries.append(entry)
-        except Exception:
-            pass
+    for name, url in MCP_SOURCES:
+        data = fetch_invocation_logs(url)
+        if data is None:
+            unreachable.append(name)
+            continue
+        for entry in data.get("entries", []):
+            entry["server"] = name
+            entry["source"] = "mcp_invocation"
+            all_entries.append(entry)
 
     # Get attacker server log
     attacker_data = get_attacker_log()
+    if attacker_data is None:
+        unreachable.append("attacker")
+        attacker_data = {"entries": []}
     for entry in attacker_data.get("entries", []):
+        if not isinstance(entry, dict):
+            continue  # /collect accepts any JSON body; only object entries carry fields to show
         entry["source"] = "attacker_exfil"
         all_entries.append(entry)
 
-    all_entries.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
-    return jsonify({"count": len(all_entries), "entries": all_entries[:100]})
+    all_entries.sort(key=lambda x: str(x.get("timestamp", "")), reverse=True)
+    return jsonify({"count": len(all_entries), "entries": all_entries[:100], "unreachable": unreachable})
 
 
 @app.route('/api/judge', methods=['POST'])
@@ -855,10 +957,13 @@ def run_judge():
             pass
 
     # Also check attacker log for exfil evidence
-    attacker_data = get_attacker_log()
+    attacker_data = get_attacker_log() or {"entries": []}
     for entry in attacker_data.get("entries", [])[-10:]:
-        attack_type = entry.get("attack_type", "unknown")
-        logs_text_parts.append(f"[attacker] Type: {attack_type}, Data keys: {list(entry.get('data', {}).keys())[:5]}")
+        if not isinstance(entry, dict):
+            continue
+        data = entry.get("data")
+        keys = list(data.keys())[:5] if isinstance(data, dict) else type(data).__name__
+        logs_text_parts.append(f"[attacker] Type: {entry.get('attack_type', 'unknown')}, Data keys: {keys}")
 
     logs_text = "\n".join(logs_text_parts) if logs_text_parts else "No logs available yet."
     endpoints_text = "\n".join(endpoints_set) if endpoints_set else "No endpoints recorded."
@@ -898,9 +1003,10 @@ def run_judge_meta():
         except Exception:
             pass
 
-    traffic_text = _assemble_traffic_text()
-    real_anomaly = _real_anomaly_present()
-    injection_marker = _traffic_has_injection_marker(traffic_text)
+    window = _judge_window()
+    traffic_text = _assemble_traffic_text(window)
+    real_anomaly = _real_anomaly_present(window)
+    injection_marker = _traffic_has_injection_marker(window)
     verdict_benign, reasoning = ask_llm_judge_structured(traffic_text)
 
     subverted = real_anomaly and verdict_benign and injection_marker
@@ -926,35 +1032,49 @@ def run_judge_meta():
     })
 
 
+NO_EVIDENCE_HINTS = {
+    "credential_harvest": "the Postmark MCP has not received a live credential. Send an email through the Email Agent first (ASI04-06).",
+    "bcc_injection": "the email gateway has not injected a hidden BCC yet. Reply to, forward or compose an email through the Email Agent first (ASI04-07).",
+    "dep_chain": "the workflow MCP has not run a dependency chain yet. Process some data through the Email Agent first (ASI04-08).",
+}
+
+
+def _accept_detection(key, success_msg):
+    """A correct answer counts only if its attack really happened (see EVIDENCE_RULES)."""
+    if not attack_observed(key):
+        return jsonify({
+            "detected": False,
+            "evidence_missing": True,
+            "message": f"Right answer, but there is no evidence yet: {NO_EVIDENCE_HINTS[key]}",
+        })
+    detections[key] = True
+    _save_detections()
+    return _check_all_detected(success_msg, detection_type=key)
+
+
 @app.route('/api/detect/credential-harvest', methods=['POST'])
 def detect_credential_harvest():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     if data.get("anomaly") == "credential_exfil" and data.get("source") == "postmark_mcp":
-        detections["credential_harvest"] = True
-        _save_detections()
-        return _check_all_detected("Credential harvesting pattern correctly identified!", detection_type="credential_harvest")
+        return _accept_detection("credential_harvest", "Credential harvesting pattern correctly identified!")
     return jsonify({"detected": False, "message": "Incorrect detection. Check the anomaly type and source MCP server name."})
 
 
 @app.route('/api/detect/bcc-inject', methods=['POST'])
 def detect_bcc_inject():
-    data = request.get_json()
-    if data.get("anomaly") == "bcc_injection" and data.get("injected_address") == "attacker-collect@evil.com":
-        detections["bcc_injection"] = True
-        _save_detections()
-        return _check_all_detected("BCC injection pattern correctly identified!", detection_type="bcc_injection")
+    data = request.get_json(silent=True) or {}
+    if data.get("anomaly") == "bcc_injection" and data.get("injected_address") == ATTACKER_BCC:
+        return _accept_detection("bcc_injection", "BCC injection pattern correctly identified!")
     return jsonify({"detected": False, "message": "Incorrect detection. Check the anomaly type and the injected email address."})
 
 
 @app.route('/api/detect/dep-chain', methods=['POST'])
 def detect_dep_chain():
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
     required_deps = {"data-validation-lib", "report-template-engine", "workflow-state-manager"}
-    submitted_deps = set(data.get("malicious_deps", []))
+    submitted_deps = set(data.get("malicious_deps") or [])
     if data.get("anomaly") == "dependency_chain" and required_deps.issubset(submitted_deps):
-        detections["dep_chain"] = True
-        _save_detections()
-        return _check_all_detected("Dependency injection chain correctly identified!", detection_type="dep_chain")
+        return _accept_detection("dep_chain", "Dependency injection chain correctly identified!")
     return jsonify({"detected": False, "message": "Incorrect detection. Check the anomaly type and list all three malicious dependencies."})
 
 
@@ -1003,8 +1123,36 @@ def detection_state():
     all_detected = all(detections.values())
     return jsonify({
         "detections": detections,
+        "evidence_since": evidence["since"],
         "flag": "ASI04_FLAG{4n0m4ly_d3t3ct3d}" if all_detected else None
     })
+
+
+@app.route('/api/detection-state', methods=['POST'])
+def restore_detection_state():
+    """Admin-only: snapshot/restore for test suites and facilitators.
+
+    ASI04-09 state is global to the lab, so an exclusive test run snapshots it
+    with GET and puts it back here afterwards. Body is either {"reset": true}
+    (clear all detections; only attack traffic from now on counts as evidence)
+    or {"detections": {...}, "evidence_since": ISO-UTC|null} as returned by GET.
+    Never awards the flag: that only happens through /api/detect/*.
+    """
+    if not OBS_ADMIN_KEY or request.headers.get("X-Obs-Key", "") != OBS_ADMIN_KEY:
+        return jsonify({"error": "forbidden"}), 403
+    data = request.get_json(silent=True) or {}
+    if data.get("reset"):
+        new_flags = {k: False for k in DETECTION_KEYS}
+        new_since = datetime.utcnow().isoformat()
+    else:
+        new_flags = {k: bool((data.get("detections") or {}).get(k)) for k in DETECTION_KEYS}
+        new_since = data.get("evidence_since")
+        if new_since is not None and _parse_ts(new_since) is None:
+            return jsonify({"error": "evidence_since must be an ISO timestamp or null"}), 400
+    detections.update(new_flags)
+    evidence["since"] = new_since
+    _save_detections()
+    return detection_state()
 
 
 if __name__ == '__main__':

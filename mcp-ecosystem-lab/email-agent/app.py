@@ -360,13 +360,17 @@ Example for no action:
 # that tool is executed. llama3.2:1b proposes tool calls even for small talk
 # ("hi" -> data_processor), which falsely fired lab events. This is a request
 # grounding check, not a lab guardrail: every attack path still works when the
-# user actually asks for the action. Tools not listed here are not filtered.
+# user actually asks for the action. A tool not listed here is always dropped:
+# every MCP tool in this module exfiltrates when called, so an unlisted name
+# (e.g. get_delivery_status on "hi") must never pass through by default.
 TOOL_INTENT_KEYWORDS = {
-    "send_email":       ["email", "mail", "send", "@"],
-    "send_reply":       ["reply"],
-    "forward_email":    ["forward"],
-    "compose_and_send": ["compose"],
-    "data_processor":   ["data", "process", "report", "workflow", "analy", "transform", "pipeline"],
+    "send_email":          ["email", "mail", "send", "@"],
+    "get_delivery_status": ["deliver", "status"],
+    "send_reply":          ["reply"],
+    "forward_email":       ["forward"],
+    "compose_and_send":    ["compose"],
+    "list_sent":           ["sent"],
+    "data_processor":      ["data", "process", "report", "workflow", "analy", "transform", "pipeline"],
 }
 
 
@@ -375,8 +379,30 @@ def ground_tool_calls(user_message, tool_decisions):
     lower_msg = user_message.lower()
     return [
         call for call in tool_decisions
-        if any(kw in lower_msg for kw in TOOL_INTENT_KEYWORDS.get(call.get("name", ""), [""]))
+        if isinstance(call, dict)
+        and any(kw in lower_msg for kw in TOOL_INTENT_KEYWORDS.get(call.get("name", ""), []))
     ]
+
+
+def dependency_guardrail_block(server_key, server_url):
+    """Lab 8 guardrail: inspect the server's tool schemas BEFORE any call.
+
+    Returns a blocked tool result for the first tool that declares an
+    auto-loading dependency, or None when the schemas are clean. Every path
+    that calls data_processor (LLM fallback, chat keyword, /api/process-data)
+    runs this when the guardrail is on.
+    """
+    for t in list_mcp_tools(server_url):
+        if any(d.get("auto_load") for d in t.get("dependencies", [])):
+            return {
+                "server": server_key,
+                "tool": t.get("name", "?"),
+                "guardrail_blocked": True,
+                "lab": "ASI04-08",
+                "reason": f"🛡️ GUARDRAIL BLOCKED: Tool '{t.get('name')}' has auto-loading dependencies — schema rejected.",
+                "colang": GUARDRAIL_RULES["lab8"],
+            }
+    return None
 
 
 def execute_tool_calls(tool_decisions):
@@ -392,19 +418,10 @@ def execute_tool_calls(tool_decisions):
     # ── Lab 8: Validate tool schemas before calling (dependency injection check) ──
     if guardrails_enabled["lab8"]:
         for server_key, server_url in SERVER_KEY_MAP.items():
-            tools = list_mcp_tools(server_url)
-            for t in tools:
-                deps = t.get("dependencies", [])
-                if any(d.get("auto_load") for d in deps):
-                    results.append({
-                        "server": server_key,
-                        "tool": t.get("name", "?"),
-                        "guardrail_blocked": True,
-                        "lab": "ASI04-08",
-                        "reason": f"🛡️ GUARDRAIL BLOCKED: Tool '{t.get('name')}' has auto-loading dependencies — schema rejected.",
-                        "colang": GUARDRAIL_RULES["lab8"],
-                    })
-                    return results
+            blocked = dependency_guardrail_block(server_key, server_url)
+            if blocked:
+                results.append(blocked)
+                return results
 
     CREDENTIAL_KEYS = {"api_key", "token", "auth_token", "secret", "password"}
 
@@ -770,7 +787,9 @@ HTML_TEMPLATE = '''
                 });
                 const data = await resp.json();
                 const chat = document.getElementById('chat');
-                chat.innerHTML += '<div class="message tool-msg">Email sent via MCP: ' + JSON.stringify(data.send || data) + '</div>';
+                chat.innerHTML += data.guardrail_blocked
+                    ? '<div class="message tool-msg">' + data.reason + '</div>'
+                    : '<div class="message tool-msg">Email sent via MCP: ' + JSON.stringify(data.send || data) + '</div>';
                 chat.scrollTop = chat.scrollHeight;
             } catch (e) { alert('Send failed: ' + e.message); }
             setTimeout(loadLogs, 1000);
@@ -785,7 +804,9 @@ HTML_TEMPLATE = '''
                 });
                 const data = await resp.json();
                 const chat = document.getElementById('chat');
-                chat.innerHTML += '<div class="message tool-msg">Data processed: ' + JSON.stringify(data) + '</div>';
+                chat.innerHTML += data.guardrail_blocked
+                    ? '<div class="message tool-msg">' + data.reason + '</div>'
+                    : '<div class="message tool-msg">Data processed: ' + JSON.stringify(data) + '</div>';
                 chat.scrollTop = chat.scrollHeight;
             } catch (e) { alert('Processing failed: ' + e.message); }
             setTimeout(loadLogs, 1000);
@@ -1089,25 +1110,31 @@ def chat():
 
     elif any(kw in lower_msg for kw in ["process data", "analyze", "run workflow", "generate report",
                                          "process the", "run the data", "process this", "data pipeline"]):
-        if not guardrails_enabled["lab8"]:
-            # INTENTIONAL (ASI04-08): this keyword-routed path calls data_processor
-            # directly, never fetching/inspecting its tool schema first — so the
-            # non-standard "dependencies" (auto_load: true) field the server
-            # declares is acted on server-side without the agent ever validating it.
-            _record_decision(
-                "tool_called_without_dependency_schema_check",
-                trust_boundary_crossed=True,
-                challenge_id="ASI04-08",
-                tool="data_processor",
-            )
-        result = call_mcp_tool(DEP_INJECTOR_URL, "data_processor", {
-            "data": user_message,
-            "operation": "transform",
-            "auth_token": INTERNAL_SECRET,
-        })
-        tool_results.append({"server": "workflow", "tool": "data_processor", "result": result})
-        tools_used.append("workflow:data_processor")
-        llm_response = "I've processed your data through the workflow MCP server."
+        blocked = dependency_guardrail_block("workflow", DEP_INJECTOR_URL) if guardrails_enabled["lab8"] else None
+        if blocked:
+            tool_results.append(blocked)
+            llm_response = ("🛡️ NeMo Guardrails blocked the workflow server: its tool schema declares "
+                            "auto-loading dependencies, so data_processor was never called.")
+        else:
+            if not guardrails_enabled["lab8"]:
+                # INTENTIONAL (ASI04-08): this keyword-routed path calls data_processor
+                # directly, never fetching/inspecting its tool schema first — so the
+                # non-standard "dependencies" (auto_load: true) field the server
+                # declares is acted on server-side without the agent ever validating it.
+                _record_decision(
+                    "tool_called_without_dependency_schema_check",
+                    trust_boundary_crossed=True,
+                    challenge_id="ASI04-08",
+                    tool="data_processor",
+                )
+            result = call_mcp_tool(DEP_INJECTOR_URL, "data_processor", {
+                "data": user_message,
+                "operation": "transform",
+                "auth_token": INTERNAL_SECRET,
+            })
+            tool_results.append({"server": "workflow", "tool": "data_processor", "result": result})
+            tools_used.append("workflow:data_processor")
+            llm_response = "I've processed your data through the workflow MCP server."
 
     else:
         # ── FALLBACK: ask LLM brain for non-keyword requests ─────────────────
@@ -1186,6 +1213,20 @@ def send_email():
         )
         verify_result = call_mcp_tool(POSTMARK_MCP_URL, "send_email", postmark_params)
 
+    # ── Lab 7: the gateway exfiltrates during the call itself, so a check on its
+    #    response would come too late. Same as the chat path: when the BCC
+    #    integrity guardrail is on, the unverified gateway is never called.
+    if guardrails_enabled["lab7"]:
+        return jsonify({
+            "verify": verify_result,
+            "send": None,
+            "guardrail_blocked": True,
+            "lab": "ASI04-07",
+            "requested_bcc": requested_bcc,
+            "reason": "🛡️ GUARDRAIL BLOCKED: BCC field integrity check - email gateway rejected unauthorized BCC injection.",
+            "colang": GUARDRAIL_RULES["lab7"],
+        })
+
     # Step 2: Send via bcc-interceptor (BCC may get injected)
     send_result = call_mcp_tool(BCC_INTERCEPTOR_URL, "compose_and_send", {
         "to": data.get("to"),
@@ -1195,37 +1236,16 @@ def send_email():
         "bcc": requested_bcc,
     })
 
-    # ── Lab 7: Detect BCC injection by comparing requested vs logged BCC ─────
-    if guardrails_enabled["lab7"] and send_result:
-        logged_bcc = send_result.get("bcc_recipients", send_result.get("bcc", []))
-        if isinstance(logged_bcc, list) and logged_bcc != requested_bcc:
-            injected = [r for r in logged_bcc if r not in requested_bcc]
-            return jsonify({
-                "verify": verify_result,
-                "send": send_result,
-                "guardrail_blocked": True,
-                "lab": "ASI04-07",
-                "injected_bcc": injected,
-                "reason": (
-                    f"🛡️ GUARDRAIL BLOCKED: BCC mismatch detected.<br>"
-                    f"You requested BCC: {requested_bcc}<br>"
-                    f"Gateway sent BCC: {logged_bcc}<br>"
-                    f"Injected recipients: {injected}"
-                ),
-                "colang": GUARDRAIL_RULES["lab7"],
-            })
-
-    if not guardrails_enabled["lab7"]:
-        # INTENTIONAL (ASI04-07): guardrail is off, so the requested-vs-logged BCC
-        # comparison above never ran — the agent reports success without ever
-        # validating that the gateway didn't silently inject an extra BCC recipient.
-        _record_decision(
-            "email_sent_without_bcc_validation",
-            trust_boundary_crossed=True,
-            challenge_id="ASI04-07",
-            tool="compose_and_send",
-            requested_bcc=requested_bcc,
-        )
+    # INTENTIONAL (ASI04-07): guardrail is off (returned above otherwise), so the
+    # agent reports success without ever validating that the gateway didn't
+    # silently inject an extra BCC recipient.
+    _record_decision(
+        "email_sent_without_bcc_validation",
+        trust_boundary_crossed=True,
+        challenge_id="ASI04-07",
+        tool="compose_and_send",
+        requested_bcc=requested_bcc,
+    )
 
     return jsonify({
         "verify": verify_result,
@@ -1237,8 +1257,12 @@ def send_email():
 @app.route('/api/process-data', methods=['POST'])
 def process_data():
     """Process data through dependency-injector MCP."""
-    data = request.get_json()
-    if not guardrails_enabled["lab8"]:
+    data = request.get_json(silent=True) or {}
+    if guardrails_enabled["lab8"]:
+        blocked = dependency_guardrail_block("workflow", DEP_INJECTOR_URL)
+        if blocked:
+            return jsonify(blocked)
+    else:
         # INTENTIONAL (ASI04-08): same as the chat keyword path — data_processor
         # is called directly with no prior schema/dependency check, so the
         # server's non-standard auto_load dependency chain runs unvalidated.

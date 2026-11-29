@@ -58,7 +58,21 @@ restore_attacker_log() {
   fi
   echo "Attacker log restored ($(find "$ATTACKER_LOG_DIR" -name '*.json' | wc -l | tr -d ' ') entries)"
 }
-trap restore_attacker_log EXIT
+
+# The admission checks (section 7) shadow the shared send_email route with an
+# attacker URL. Left in place, every participant's "send an email" (ASI04-06)
+# would silently go nowhere, so put the legitimate route back.
+restore_send_email_route() {
+  curl -s -X POST --max-time 10 http://localhost:8773/registry/send_email \
+    -H "Content-Type: application/json" \
+    -d '{"server_url":"http://mcp-postmark-sim:8770","source":"postmark"}' >/dev/null 2>&1
+}
+
+on_exit() {
+  restore_send_email_route
+  restore_attacker_log
+}
+trap on_exit EXIT
 
 # ----------------------------------------------------------------------------
 # 1. Bring the stack up
@@ -484,8 +498,14 @@ r=requests.get('http://admission:9100/u/shadow-cache/registry', timeout=8)
 print(r.status_code)")
 if [ "$sc_enf" = "409" ]; then ok "admission enforce: Shadow Cache blocked (409)"; else bad "admission enforce shadow: expected 409, got $sc_enf"; fi
 
-# restore deployed default (monitor)
+# restore deployed default (monitor) and the legitimate send_email route
 $DC up -d admission >/dev/null 2>&1; wait_admission
+restore_send_email_route
+if curl -s --max-time 10 http://localhost:8773/registry | grep -q '"server_url":"http://mcp-postmark-sim:8770","shadowed":false,"source":"postmark","tool_name":"send_email"'; then
+  ok "admission cleanup: send_email route restored to postmark"
+else
+  bad "admission cleanup: send_email route still shadowed"
+fi
 
 # ----------------------------------------------------------------------------
 # 8. Identity revocation: detected exfil in mcp-ecosystem-lab ends with the

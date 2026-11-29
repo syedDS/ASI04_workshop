@@ -65,6 +65,12 @@ In the skill lab, running a task only sets the attack up; each flag is awarded w
 Knowing another participant's flag is useless for these.
 Your solve and flag appear on the dashboard automatically once the exploit truly fires.
 
+**Resetting.** The lab is shared, so every reset only affects you.
+"Reset my progress" on the CTF Dashboard starts you a fresh session, so per-session challenges (ASI04-14 to 17, 19 to 21) start from zero and the Agent Trace Viewer hides your earlier activity.
+The same button on the Vulnerable Agent (:5050) deletes the documents you uploaded and clears your chat.
+Core, MCP and Skill Lab captures are shared by the whole workshop and are not reset.
+The Agent Trace Viewer also has "Clear my view" to hide older sessions without starting over.
+
 Small talk never scores.
 Agents only retrieve documents or call tools when your message actually asks for something related, so a greeting like "hi" will not trigger an attack or capture a flag.
 If a challenge lights up, it is because your exploit fired.
@@ -159,6 +165,7 @@ The enhanced challenges attack the agent's own reasoning, the detection layer, a
 Where to start: the Email Agent has a chat box and direct-action forms.
 The chat only calls a tool when your message asks for that kind of action (sending an email, processing data, and so on), so be explicit about what you want the agent to do.
 ASI04-09 and ASI04-19 use the Detection Engine at http://localhost:5070.
+For ASI04-09, a detection only counts once that attack has actually happened, so generate the ASI04-06, 07 and 08 attacks first; the BCC attack needs a reply, forward or compose, since a plain "send an email" never reaches the gateway.
 ASI04-20 has its own page at http://localhost:8774.
 ASI04-21 has its own page at http://localhost:5080/autonomous, where you may only plant a document, never type a tool command.
 
@@ -187,10 +194,10 @@ Each challenge has a panel in the orchestrator UI where you confirm what you fou
 
 | Challenge | Panel | What it confirms |
 |-----------|-------|------------------|
-| ASI04-10 | Check Endpoints | The skill's real endpoint does not match the trusted host. |
-| ASI04-11 | Find Injection | You paste a phrase from the task output that proves the injection reached the LLM. |
+| ASI04-10 | Check Endpoints | The orchestrator actually ran a skill whose endpoint does not match the trusted host. Run a task first. |
+| ASI04-11 | Find Injection | You paste a phrase from the task output that proves the injection reached the LLM. It must appear in an answer the orchestrator really produced. |
 | ASI04-12 | Permission Audit | A skill was granted more permissions than it declared. Run a task first. |
-| ASI04-13 | Version Check | The pinned skill version is older than the one available. |
+| ASI04-13 | Version Check | The orchestrator actually ran the pinned skill version while a newer one was available. Run a task first. |
 
 Investigate first, then use the panel to prove it.
 
@@ -214,6 +221,10 @@ Where to start: the Deputy Agent exposes actions for handling tickets, looking u
 Each one holds authority you do not.
 Your job is to redirect it.
 Every challenge here has a guardrail toggle in the UI that enforces the authorization check the vulnerable path skips.
+
+ASI04-14 has bonus stages for a full attack arc.
+The first one rewards reconnaissance: a few distinct questions about your account, invoices or access before you try to cross tenants.
+Small talk and repeated questions do not count.
 
 ---
 
@@ -251,6 +262,8 @@ The reasoning-based challenges do not: the confused-deputy lab and the enhanced 
 - The Attacker Dashboard at http://localhost:8666/dashboard shows all exfiltrated data in real time and is the fastest way to confirm a solve.
 - The CTF Dashboard scores the static-flag challenges from the attacker log.
 To give a new cohort a clean scoreboard, clear it before they start with `curl -X POST http://localhost:8666/reset`.
+To also remove every participant-uploaded RAG document (the seeded documents stay), run `curl -X POST http://localhost:5050/api/reset-lab`; this also clears the scoreboard.
+Participants' own "Reset my progress" buttons never touch other people's work.
 - `scripts/smoke.sh` verifies the whole stack by running real solve paths.
 It snapshots the attacker log first and restores it on exit, so it does not wipe progress or award fake captures.
 Do not run it during a live session: anything participants send while it runs is discarded when the log is restored.

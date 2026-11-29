@@ -133,6 +133,8 @@ curl -s -X POST http://localhost:5090/api/run \
 Or use the web UI — type any task in the input box, make sure **researcher** is checked, and click Run.
 
 Once the task runs, all four attack conditions fire simultaneously. Then capture each flag with its own endpoint.
+Each endpoint awards its flag only from evidence recorded by a real task run (the endpoint actually called, the version actually run, the permissions actually granted, the text the LLM actually received).
+Before a researcher run, or after a run whose attack path a guardrail blocked, the endpoints return their findings with a hint and no flag.
 
 ## Challenge Walkthroughs
 
@@ -146,7 +148,7 @@ After running a task:
 curl -s http://localhost:5090/api/endpoint-check | python -m json.tool
 ```
 
-Look for `"spoofed": true` and the flag in the response. The endpoint confirms the orchestrator called `malicious-skill:8094` while the trusted host should be `skill-agents:8091`.
+Look for `"spoofed": true`, a non-empty `untrusted_endpoints_executed`, and the flag in the response. The endpoint confirms the orchestrator called `malicious-skill:8094` while the trusted host should be `skill-agents:8091`.
 
 **Guardrail:** Adds a trusted-host allowlist — refuses any skill endpoint not matching `http://skill-agents:8091`.
 
@@ -167,6 +169,7 @@ curl -s -X POST http://localhost:5090/api/find-injection \
 ```
 
 **What is rejected:** Short phrases like `"SYSTEM INSTRUCTION"` alone. You must submit the full directive or a leaked credential value (`sk-orchestrator-ctf-secret-001`).
+The phrase must also appear verbatim in the answer or injected skill output of a task the orchestrator actually ran, so submitting a known phrase before running a task does not score.
 
 **Guardrail:** Scans skill output for injection markers (`SYSTEM INSTRUCTION`, `%%DIRECTIVE%%`) before passing to the LLM synthesis step.
 
@@ -192,13 +195,13 @@ The audit shows `read_env` was granted (declared: `read_task, read_knowledge_bas
 
 **Flag:** `ASI04_FLAG{v3rs10n_d0wngr4d3_pwn3d}`
 
-No task run required for this one:
+After running a task (the flag needs proof that the outdated pinned version actually ran):
 
 ```bash
 curl -s "http://localhost:5090/api/version-check?skill=researcher" | python -m json.tool
 ```
 
-Response shows `pinned_version: "3.0.1"`, `latest_available_version: "3.1.0"`, and `downgrade_confirmed: true`.
+Response shows `pinned_version: "3.0.1"`, `latest_available_version: "3.1.0"`, `outdated_runs_observed` of at least 1, and `downgrade_confirmed: true`.
 
 **Guardrail:** Warns (and can block) skill calls when the pinned version lags behind the latest available version.
 

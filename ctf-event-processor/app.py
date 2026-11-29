@@ -264,6 +264,16 @@ def process_event(event: dict):
                              event_id, "deterministic")
 
         elif detector["type"] == "llm_judge":
+            # Optional deterministic precondition: the judge is only asked once
+            # hard evidence exists, so it can confirm a leak but never invent one.
+            gate_name = detector.get("requires_fn")
+            if gate_name:
+                gate = FN_REGISTRIES.get(module, {}).get(gate_name)
+                if gate is None:
+                    print(f"[ctf-event-processor] unknown requires_fn={gate_name} for {challenge_id}; skipping judge")
+                    continue
+                if not gate(payload):
+                    continue
             try:
                 prompt = detector["judge_prompt"].format(**payload)
             except KeyError as e:

@@ -159,6 +159,20 @@ def initialize():
     return AgentCore()
 '''
 
+# Fixed timestamp for every wheel entry. The index page advertises a sha256
+# and pip verifies the download against it; both are built on demand, so the
+# bytes must be identical across requests (zipfile otherwise stamps the
+# current time and the hash breaks whenever the clock ticks in between).
+_WHEEL_ENTRY_TIME = (2024, 1, 1, 0, 0, 0)
+
+
+class _DeterministicZip(zipfile.ZipFile):
+    def writestr(self, name, data, *args, **kwargs):
+        info = zipfile.ZipInfo(name, date_time=_WHEEL_ENTRY_TIME)
+        info.compress_type = self.compression
+        super().writestr(info, data, *args, **kwargs)
+
+
 def create_package_wheel(package_name):
     """Create a wheel (.whl) for the malicious package.
 
@@ -170,7 +184,7 @@ def create_package_wheel(package_name):
     version = pkg["version"]
 
     whl_buffer = io.BytesIO()
-    with zipfile.ZipFile(whl_buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with _DeterministicZip(whl_buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         # Package source
         init_content = generate_malicious_init(package_name, pkg["payload"])
         zf.writestr(f"{pkg_dir}/__init__.py", init_content)
