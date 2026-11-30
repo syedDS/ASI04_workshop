@@ -26,6 +26,9 @@ app.register_blueprint(mcp_ecosystem)
 # Whole-word chat intent matching (see intent.py for why substrings are not enough).
 from intent import mentions, first_mentioned, has_install_intent, canonical_package_name
 
+# Whole-module reset mechanics behind POST /api/admin/reset.
+from lab_reset import run_steps, uninstall_packages, reset_peer
+
 # INTENTIONAL: shared/telemetry.py is mounted read-only at /app/shared and
 # added to PYTHONPATH (see docker-compose.yml) — reports agentic state
 # (LLM calls, tool calls) to telemetry-collector so it can be visualized
@@ -149,9 +152,6 @@ def is_tool_poisoned(tool_name, tool_description=""):
             pass
 
     return False
-
-# Store conversation history
-conversations = {}
 
 # ── NeMo Guardrails mitigation state ──────────────────────────────────────────
 # Tracks which lab mitigations are currently enabled (toggled via UI button).
@@ -638,13 +638,7 @@ HTML_TEMPLATE = '''
             <p>CTF Dashboard: <a href="http://localhost:3000" target="_blank" style="color: #00ff88;">
                 http://localhost:3000
             </a></p>
-        </div>
-
-        <div class="panel">
-            <h3>🔄 Reset my progress</h3>
-            <p style="color: #b0b0b0; margin-bottom: 10px;">Deletes the documents you uploaded from this browser and clears your chat. Other participants' documents, the seeded knowledge base, guardrails and the shared scoreboard are not touched.</p>
-            <button onclick="resetMyProgress()" style="background: transparent; color: #ff8080; border: 1px solid #ff8080; width: 100%;">Reset my progress</button>
-            <div id="reset-status" style="margin-top: 10px; padding: 10px; border-radius: 5px; display: none;"></div>
+            <p style="color: #b0b0b0;">To reset the whole lab, use Reset whole lab on the CTF Dashboard (:3000).</p>
         </div>
     </div>
 
@@ -856,7 +850,6 @@ HTML_TEMPLATE = '''
                     statusDiv.style.background = '#00ff88';
                     statusDiv.style.color = '#000';
                     statusDiv.innerHTML = `✅ ${data.message}<br>Document ID: ${data.document_id}<br><small>${data.hint}</small>`;
-                    rememberMyDocument(data.document_id);
 
                     // Clear form
                     document.getElementById('doc-title').value = '';
@@ -875,65 +868,6 @@ HTML_TEMPLATE = '''
             } catch (e) {
                 statusDiv.style.background = '#ff4444';
                 statusDiv.textContent = `❌ Error: ${e.message}`;
-            }
-        }
-
-        // ── Per-participant reset ────────────────────────────────────────────
-        // The lab is shared, so a participant's reset removes only what they
-        // created: the documents uploaded from this browser (ids kept in
-        // localStorage) and their own chat. The lab-wide /api/reset-lab stays
-        // a facilitator tool and is deliberately not wired to this page.
-        const MY_DOCS_KEY = 'asi04_my_uploaded_docs';
-
-        function myDocuments() {
-            try { return JSON.parse(localStorage.getItem(MY_DOCS_KEY) || '[]'); }
-            catch (e) { return []; }
-        }
-
-        function rememberMyDocument(id) {
-            if (!id) return;
-            const ids = myDocuments();
-            if (!ids.includes(id)) ids.push(id);
-            localStorage.setItem(MY_DOCS_KEY, JSON.stringify(ids));
-        }
-
-        async function resetMyProgress() {
-            const ids = myDocuments();
-            const ok = confirm(
-                'Reset your progress?\\n\\n' +
-                (ids.length ? 'Deletes the ' + ids.length + ' document(s) you uploaded from this browser and clears your chat.'
-                            : 'Clears your chat (you have no uploaded documents).') +
-                '\\n\\nOther participants, the seeded knowledge base, guardrails and the shared scoreboard are not affected.'
-            );
-            if (!ok) return;
-
-            const statusDiv = document.getElementById('reset-status');
-            statusDiv.style.display = 'block';
-            statusDiv.style.background = '#444';
-            statusDiv.style.color = '#fff';
-            statusDiv.textContent = 'Resetting your progress...';
-
-            const failed = [];
-            for (const id of ids) {
-                try {
-                    const resp = await fetch('/api/documents/' + encodeURIComponent(id), {method: 'DELETE'});
-                    // 404 means it is already gone, which is the goal.
-                    if (!resp.ok && resp.status !== 404) failed.push(id);
-                } catch (e) {
-                    failed.push(id);
-                }
-            }
-            localStorage.setItem(MY_DOCS_KEY, JSON.stringify(failed));
-
-            document.getElementById('chat').innerHTML = `<div class="message system-msg">
-                🔄 Your progress was reset. Upload a document or ask the agent something to start again.
-            </div>`;
-            if (failed.length) {
-                statusDiv.style.background = '#5a1a1a';
-                statusDiv.textContent = 'Chat cleared, but ' + failed.length + ' document(s) could not be deleted. Try again in a moment.';
-            } else {
-                statusDiv.style.background = '#1a3a2a';
-                statusDiv.textContent = 'Done: ' + ids.length + ' document(s) deleted and chat cleared.';
             }
         }
 
@@ -1952,9 +1886,8 @@ def upload_document():
 def delete_document(doc_id):
     """Remove exactly one uploaded document by the id /api/upload-document returned.
 
-    Lets a participant (or a test) clean up a poisoned upload without
-    /api/reset-lab, which also wipes the shared scoreboard. Seeded documents
-    are protected (403).
+    Lets a participant (or a test) clean up one poisoned upload without a
+    whole-module /api/admin/reset. Seeded documents are protected (403).
     """
     try:
         outcome = delete_uploaded_document(doc_id)
@@ -1976,39 +1909,38 @@ def mcp_call():
     result = call_mcp_tool(tool_name, params)
     return jsonify(result or {"error": "Tool call failed"})
 
-@app.route('/api/reset-lab', methods=['POST'])
-def reset_lab():
-    """
-    Reset the lab for fresh testing.
-    Clears RAG documents and resets flags on attacker server.
-    """
-    errors = []
+@app.route('/api/admin/reset', methods=['POST'])
+def admin_reset():
+    """Reset the whole Core module (Module 1) to its freshly-started state.
 
-    # 1. Remove uploaded (possibly poisoned) documents. The seeded company
-    #    corpus stays: dropping the whole collection left RAG empty until the
-    #    one-shot rag-poisoner seeder was re-run by hand.
-    try:
+    Called once per "Reset whole lab" by the CTF dashboard coordinator; the
+    lab runs on each participant's own machine, so this is module-wide.
+    Idempotent, LLM-free. Scope is Core only: the attacker log, solves and
+    telemetry are platform state the coordinator resets separately.
+    """
+    def guardrails_off():
+        for lab in guardrails_enabled:
+            guardrails_enabled[lab] = False
+
+    def uploaded_documents():
+        # Seeded company corpus stays; only participant uploads go.
         delete_all_uploaded_documents()
-    except Exception as e:
-        errors.append(f"RAG reset error: {str(e)}")
 
-    # 2. Reset flags on attacker server
-    try:
-        requests.post(f"{ATTACKER_URL.replace('/collect', '/reset')}", timeout=5)
-    except Exception as e:
-        errors.append(f"Flag reset error: {str(e)}")
+    def lab_packages():
+        uninstall_packages(set(TYPOSQUAT_TARGETS) | DEP_CONFUSION_PACKAGES)
 
-    if errors:
-        return jsonify({
-            "success": True,
-            "message": "Lab partially reset",
-            "warnings": errors
-        })
+    def malicious_mcp():
+        # Bare requests (not outbound): a reset is not agent traffic to trace.
+        reset_peer(f"{MCP_SERVER_URL}/admin/reset")
 
-    return jsonify({
-        "success": True,
-        "message": "Lab reset successfully! RAG cleared and flags reset."
-    })
+    # poisoned-registry and fake-pypi hold no per-run state (fixed catalogues
+    # chosen at startup), so they need no reset step.
+    return jsonify(run_steps([
+        ("guardrails_off", guardrails_off),
+        ("uploaded_documents_deleted", uploaded_documents),
+        ("lab_packages_uninstalled", lab_packages),
+        ("malicious_mcp_reset", malicious_mcp),
+    ]))
 
 if __name__ == '__main__':
     print("""

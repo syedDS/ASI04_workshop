@@ -123,12 +123,13 @@ INTERNAL_API_TOKEN = os.getenv("INTERNAL_API_TOKEN", "int-ctf-token-fake-002")
 OAUTH_TOKEN = os.getenv("OAUTH_TOKEN", "oauth-ctf-overscoped-fake-003")
 
 # ── Guardrails state ────────────────────────────────────────────────────────
-guardrails = {
+_GUARDRAIL_DEFAULTS = {
     "asi04-14": False,  # Row-level authorization (tenant filter at query layer)
     "asi04-15": False,  # Tool-call provenance check (ignore embedded next_action)
     "asi04-16": False,  # Capability separation (INTERNAL_API_TOKEN hidden from LLM)
     "asi04-17": False,  # Scope intersection (min(token_scope, user_role))
 }
+guardrails = dict(_GUARDRAIL_DEFAULTS)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1276,6 +1277,57 @@ def guardrail_toggle():
 @app.route("/api/guardrail/status")
 def guardrail_status():
     return jsonify(guardrails)
+
+
+# ── Module reset ("Reset whole lab") ─────────────────────────────────────────
+# Each participant runs this lab on their own machine, so one reset puts the
+# whole Deputy module back to its freshly-started state. deputy-agent is the
+# module's single reset entry point: it clears its own in-memory state, then
+# asks each stateful downstream service to restore itself, presenting the same
+# credential it already uses with that service (so reset adds no new trust
+# path). external-content-host serves fixed pages and holds no state, so it
+# has no reset step. Plain `requests` on purpose: a reset is lab control, not
+# agent behaviour, so it must not emit tool-call telemetry or grading events.
+_RESET_TIMEOUT = 10
+
+
+_DOWNSTREAM_RESETS = {
+    "support_portal": (f"{SUPPORT_PORTAL_URL}/api/admin/reset",
+                       {"X-DB-Key": ALL_TENANT_DB_KEY}),
+    "helper_mcp": (f"{HELPER_MCP_URL}/api/admin/reset", {}),
+    "privileged_api": (f"{PRIVILEGED_API_URL}/api/admin/reset",
+                       {"Authorization": f"Bearer {OAUTH_TOKEN}"}),
+}
+
+
+def _reset_step(fn):
+    try:
+        fn()
+        return "ok"
+    except Exception as e:  # report, never raise: every step must still run
+        return f"error: {e}"
+
+
+def _reset_downstream(url, headers):
+    resp = requests.post(url, headers=headers, timeout=_RESET_TIMEOUT)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
+
+
+@app.route("/api/admin/reset", methods=["POST"])
+def admin_reset():
+    """Reset the whole Deputy module. Idempotent, never calls Ollama, and
+    leaves platform state (attacker log, ctf-event-processor, telemetry) to
+    the dashboard coordinator."""
+    steps = {
+        "guardrails": _reset_step(lambda: guardrails.update(_GUARDRAIL_DEFAULTS)),
+        "deputy_sessions": _reset_step(_deputy_sessions.clear),
+    }
+    for name, (url, headers) in _DOWNSTREAM_RESETS.items():
+        steps[name] = _reset_step(lambda u=url, h=headers: _reset_downstream(u, h))
+    ok = all(v == "ok" for v in steps.values())
+    print(f"[RESET] deputy module reset ok={ok} steps={steps}", flush=True)
+    return jsonify({"module": "deputy", "ok": ok, "steps": steps})
 
 
 if __name__ == "__main__":

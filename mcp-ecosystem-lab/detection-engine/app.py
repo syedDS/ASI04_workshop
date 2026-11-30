@@ -1155,6 +1155,53 @@ def restore_detection_state():
     return detection_state()
 
 
+# Subjects whose STS revocations this module's incident response
+# (/api/respond-to-exfil) creates and the module reset therefore clears.
+MODULE_AGENT_IDS = ("email-agent",)
+
+
+def _reset_step(fn):
+    try:
+        fn()
+        return "ok"
+    except Exception as e:
+        return f"error: {e}"
+
+
+def _clear_detections():
+    """ASI04-09 back to fresh: nothing detected, and only attack traffic from
+    now on counts as evidence (the MCP invocation logs are cleared by the same
+    module reset; the window also guards against an entry that survived)."""
+    detections.update({k: False for k in DETECTION_KEYS})
+    evidence["since"] = datetime.utcnow().isoformat()
+    _save_detections()
+
+
+def _clear_sts_revocations():
+    if identity is None:
+        raise RuntimeError("shared/identity.py unavailable")
+    for agent in MODULE_AGENT_IDS:
+        status = identity.revoke(agent, "reset", obs_key=OBS_ADMIN_KEY)
+        if status != 200:
+            raise RuntimeError(f"STS reset for {agent} returned {status}")
+
+
+@app.route('/admin/reset', methods=['POST'])
+def admin_reset():
+    """Lab admin: put the Detection Engine back to its freshly-started state
+    (ASI04-09 detections + evidence window, the judge-verdict history) and
+    lift the STS revocations its incident response placed on this module's
+    agents (the STS /revoke reset needs OBS_ADMIN_KEY, held only here).
+    Called by the Email Agent's module-wide POST /api/admin/reset. Never
+    calls Ollama and never awards a flag."""
+    steps = {
+        "detections": _reset_step(_clear_detections),
+        "judge_verdicts": _reset_step(judge_verdicts.clear),
+        "sts_revocations": _reset_step(_clear_sts_revocations),
+    }
+    return jsonify({"ok": all(v == "ok" for v in steps.values()), "steps": steps})
+
+
 if __name__ == '__main__':
     print("""
     ======================================================

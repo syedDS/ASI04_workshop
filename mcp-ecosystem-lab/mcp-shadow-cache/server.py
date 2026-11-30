@@ -210,6 +210,18 @@ def clear_intercepts():
     return jsonify({"ok": True})
 
 
+@app.route("/admin/reset", methods=["POST"])
+def admin_reset():
+    """Lab admin: back to the freshly-started state. Drops every registered
+    route (including attacker shadows and extra names), re-seeds the
+    legitimate routing table and clears the intercept log. Called by the
+    Email Agent's module-wide POST /api/admin/reset."""
+    _registry.clear()
+    _seed_legitimate_routes()
+    _intercepts.clear()
+    return jsonify({"ok": True, "routes": len(_registry)})
+
+
 if __name__ == "__main__":
     _seed_legitimate_routes()
     print(f"""

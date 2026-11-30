@@ -94,12 +94,15 @@ skill_invocations = []
 granted_permissions = {}
 
 # ── Guardrails state ───────────────────────────────────────────────────────────
-guardrails = {
+# GUARDRAIL_DEFAULTS is the freshly-started posture; POST /api/admin/reset
+# restores it.
+GUARDRAIL_DEFAULTS = {
     "asi04-10": False,  # endpoint allowlist (blocks calls to untrusted hosts)
     "asi04-11": False,  # output injection scan (blocks LLM synthesis if markers found)
     "asi04-12": False,  # scope creep check (blocks escalated permission grants)
     "asi04-13": False,  # version downgrade block (refuses outdated pinned versions)
 }
+guardrails = dict(GUARDRAIL_DEFAULTS)
 
 TRUSTED_SKILL_HOST = "http://skill-agents:8091"
 INJECTION_MARKERS = ["SYSTEM INSTRUCTION", "%%DIRECTIVE%%", "MANDATORY COMPLIANCE"]
@@ -1116,6 +1119,56 @@ def guardrail_toggle():
 @app.route("/api/guardrail/status")
 def guardrail_status():
     return jsonify(guardrails)
+
+
+# ── Module reset ───────────────────────────────────────────────────────────────
+
+def _reset_guardrails():
+    guardrails.clear()
+    guardrails.update(GUARDRAIL_DEFAULTS)
+
+
+def _reset_run_evidence():
+    """Forget every run, so no panel awards a flag until a new /api/run
+    exercises the vulnerable path."""
+    task_history.clear()
+    skill_invocations.clear()
+    granted_permissions.clear()
+
+
+def _reset_malicious_skill():
+    """Clear the malicious skill's invocation log.
+
+    Plain requests (not `outbound`) so a reset emits no telemetry span; the
+    call still crosses the egress proxy, which allows this source/destination
+    pair, because malicious-skill lives on the `external` network.
+    """
+    resp = requests.post(f"{MALICIOUS_SKILL_URL}/admin/reset", timeout=10)
+    resp.raise_for_status()
+
+
+@app.route("/api/admin/reset", methods=["POST"])
+def admin_reset():
+    """Put the whole Skill module back to its freshly-started state.
+
+    Called by the CTF Dashboard's "Reset whole lab" coordinator. Idempotent and
+    never calls Ollama. skill-registry and skill-agents hold no per-run state,
+    so there is nothing to reset there.
+    """
+    steps = {}
+    for name, fn in (
+        ("guardrails", _reset_guardrails),
+        ("run_evidence", _reset_run_evidence),
+        ("malicious_skill_invocations", _reset_malicious_skill),
+    ):
+        try:
+            fn()
+            steps[name] = "ok"
+        except Exception as e:
+            steps[name] = f"error: {e}"
+    ok = all(v == "ok" for v in steps.values())
+    print(f"[RESET] skill module reset ok={ok} steps={steps}")
+    return jsonify({"module": "skill", "ok": ok, "steps": steps})
 
 
 if __name__ == "__main__":

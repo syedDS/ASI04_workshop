@@ -212,6 +212,11 @@ def _credential_in_params(params: dict) -> bool:
     return False
 
 
+def reset_inbox():
+    """Drop every session's planted document (module-wide lab reset)."""
+    _inbox.clear()
+
+
 @autonomous_bp.route("/api/autonomous/plant", methods=["POST"])
 def plant_document():
     """Student plants (or clears) the pending document for their session."""

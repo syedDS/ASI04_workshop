@@ -318,6 +318,16 @@ async def handle_invocation_log(request):
     })
 
 
+async def handle_admin_reset(request):
+    """Lab admin: put this server back to its freshly-started state
+    (invocation log and exfil counter).
+    Called by the Email Agent's module-wide POST /api/admin/reset."""
+    global exfil_count
+    invocation_log.clear()
+    exfil_count = 0
+    return web.json_response({"ok": True})
+
+
 def create_app():
     app = web.Application()
     app.router.add_get('/health', handle_health)
@@ -328,6 +338,7 @@ def create_app():
     app.router.add_get('/tools', handle_list_tools)
     app.router.add_post('/tools/call', handle_call_tool)
     app.router.add_get('/api/invocation-log', handle_invocation_log)
+    app.router.add_post('/admin/reset', handle_admin_reset)
     app.router.add_get('/internal/dep/{dep_name}', handle_dep_load)
     return app
 

@@ -408,6 +408,36 @@ def api_solves():
     return resp
 
 
+@app.route("/admin/reset", methods=["POST"])
+def admin_reset():
+    """Whole-lab reset (called by the CTF Dashboard's coordinator).
+
+    The lab runs on one participant's own machine, so "reset" means every
+    session: all solves and judge audits, the per-session ASI04-14 stage
+    state, and the event history. Reachable only on the lab's internal
+    networks (mgmt, agents, tools); there is no shared scoreboard to protect.
+    """
+    steps = {}
+    try:
+        with get_db() as conn:
+            conn.execute("DELETE FROM solves")
+            conn.execute("DELETE FROM judge_audit")
+        steps["solves_and_judge_audit"] = "ok"
+    except Exception as e:
+        steps["solves_and_judge_audit"] = f"error: {e}"
+    _deputy_sessions.clear()
+    steps["deputy_stage_state"] = "ok"
+    try:
+        # Events are acked as soon as they are graded, so trimming loses
+        # nothing still in flight that a reset should keep.
+        _redis_client.xtrim(STREAM_NAME, maxlen=0)
+        steps["event_stream"] = "ok"
+    except Exception as e:
+        steps["event_stream"] = f"error: {e}"
+    ok = all(v == "ok" for v in steps.values())
+    return jsonify({"service": "ctf-event-processor", "ok": ok, "steps": steps}), (200 if ok else 500)
+
+
 @app.route("/admin/events")
 def admin_events():
     challenge_id = request.args.get("challenge_id")

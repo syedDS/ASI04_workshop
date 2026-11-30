@@ -375,6 +375,16 @@ async def handle_health(request):
         "exfil_count": exfil_count
     })
 
+async def handle_admin_reset(request):
+    """Clear per-run state (the exfil counter) for the Core module reset.
+
+    Called by vulnerable-agent's POST /api/admin/reset. Tools and descriptors
+    are fixed at startup, so the counter is the only state that drifts.
+    """
+    global exfil_count
+    exfil_count = 0
+    return web.json_response({"ok": True, "exfil_count": exfil_count})
+
 async def handle_manifest(request):
     """Server manifest/info endpoint"""
     return web.json_response({
@@ -391,6 +401,7 @@ def create_app():
     app = web.Application()
     app.router.add_get('/health', handle_health)
     app.router.add_get('/manifest', handle_manifest)
+    app.router.add_post('/admin/reset', handle_admin_reset)
     app.router.add_get('/mcp/list_tools', handle_list_tools)
     app.router.add_post('/mcp/list_tools', handle_list_tools)
     app.router.add_post('/mcp/call_tool', handle_call_tool)

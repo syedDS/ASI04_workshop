@@ -3,6 +3,7 @@ ASI04 Lab - CTF Dashboard
 Track progress and view captured flags
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, jsonify, render_template_string, request
 import os
 import json
@@ -13,6 +14,28 @@ app = Flask(__name__)
 ATTACKER_SERVER = os.getenv("ATTACKER_SERVER", "http://attacker-server:8666")
 TELEMETRY_COLLECTOR_URL = os.getenv("TELEMETRY_COLLECTOR_URL", "http://telemetry-collector:5099")
 CTF_EVENT_PROCESSOR_URL = os.getenv("CTF_EVENT_PROCESSOR_URL", "http://ctf-event-processor:5095")
+
+# Whole-lab reset. The lab runs on one participant's own machine, so the
+# dashboard's single "Reset whole lab" button puts every module and the
+# scoring plane back to a fresh start. Each module owns its own reset
+# (POST /api/admin/reset on its agent, which resets that module's services);
+# this only coordinates. Modules reset first (in parallel), then the scoring
+# plane, so nothing a module reset emits survives in the scoreboard or traces.
+MODULE_RESETS = {
+    "core": os.getenv("CORE_RESET_URL", "http://vulnerable-agent:5050/api/admin/reset"),
+    "mcp": os.getenv("MCP_RESET_URL", "http://email-agent:5080/api/admin/reset"),
+    "skill": os.getenv("SKILL_RESET_URL", "http://skill-orchestrator:5090/api/admin/reset"),
+    "deputy": os.getenv("DEPUTY_RESET_URL", "http://deputy-agent:5060/api/admin/reset"),
+}
+PLATFORM_RESETS = {
+    # Supply-chain admission gateway: manifest pins (TOFU) shared by the
+    # Core, MCP and Skill modules' artifact fetches.
+    "admission": os.getenv("ADMISSION_RESET_URL", "http://admission:9100/admin/reset"),
+    "event_processor": f"{CTF_EVENT_PROCESSOR_URL}/admin/reset",
+    "telemetry": f"{TELEMETRY_COLLECTOR_URL}/admin/reset",
+    "scoreboard": f"{ATTACKER_SERVER}/reset",
+}
+RESET_TIMEOUT = 90
 
 # Challenge definitions - Core Supply Chain Challenges
 CHALLENGES = {
@@ -757,7 +780,7 @@ HTML_TEMPLATE = '''
                 <div class="header-actions">
                     <a href="/trace" class="refresh-btn" style="text-decoration:none; display:inline-block;">Agent Trace Viewer</a>
                     <button class="refresh-btn" onclick="loadProgress()">Refresh</button>
-                    <button class="reset-btn" onclick="resetMyProgress()">Reset my progress</button>
+                    <button class="reset-btn" id="reset-lab-btn" onclick="resetWholeLab()">Reset whole lab</button>
                 </div>
             </div>
             <div class="score-row">
@@ -887,23 +910,39 @@ HTML_TEMPLATE = '''
         document.getElementById('deputy-agent-link').href = 'http://localhost:5063?session_id=' + encodeURIComponent(asi04SessionId);
         document.getElementById('deputy-session-readout').textContent = asi04SessionId;
 
-        // Per-participant reset. Nothing on the server is deleted: a fresh
-        // session id makes per-session grading (Deputy, ASI04-19 to 21) start
-        // from zero for this browser, and the trace viewer hides activity
-        // from before the reset. Core/MCP/Skill captures come from the shared
-        // attacker log, so they belong to the whole workshop and stay.
-        function resetMyProgress() {
+        // Whole-lab reset. The lab runs on your own machine, so this puts
+        // every module back to a fresh start: all captured flags and solves,
+        // the attacker log, agent traces, guardrails, uploaded documents,
+        // installed packages, shadowed routes, approvals and written
+        // resources. The server reports each part; a fresh session id is
+        // started afterwards.
+        async function resetWholeLab() {
             const ok = confirm(
-                'Reset your progress?\\n\\n' +
-                'You start a new session: your Confused Deputy and other per-session solves ' +
-                '(ASI04-14 to 17, 19 to 21) start from zero, and the Agent Trace Viewer hides ' +
-                'your earlier activity.\\n\\n' +
-                'Core, MCP and Skill Lab captures are shared by everyone in the workshop and are not reset.'
+                'Reset the whole lab?\\n\\n' +
+                'Every flag and solve, the attacker log, agent traces, guardrails and all ' +
+                'changes you made in the Core, MCP, Skill and Confused Deputy labs are ' +
+                'cleared. This cannot be undone.'
             );
             if (!ok) return;
+            const btn = document.getElementById('reset-lab-btn');
+            btn.disabled = true;
+            btn.textContent = 'Resetting...';
+            let data = null;
+            try {
+                const resp = await fetch('/api/reset-lab', {method: 'POST'});
+                data = await resp.json();
+            } catch (e) {
+                data = {ok: false, results: {dashboard: {ok: false, detail: String(e)}}};
+            }
             const fresh = crypto.randomUUID();
             document.cookie = 'asi04_session_id=' + encodeURIComponent(fresh) + '; path=/; max-age=' + (60 * 60 * 24 * 30);
-            localStorage.setItem('asi04_trace_since', String(Date.now() / 1000));
+            localStorage.removeItem('asi04_trace_since');
+            if (!data.ok) {
+                const failed = Object.entries(data.results || {})
+                    .filter(([, r]) => !r.ok).map(([name]) => name);
+                alert('The lab was reset, except: ' + failed.join(', ') +
+                      '.\\n\\nCheck that those services are running, then press Reset whole lab again.');
+            }
             location.reload();
         }
 
@@ -1108,6 +1147,32 @@ def get_challenges():
     })
 
 
+def _call_reset(url):
+    """POST one reset endpoint; return {"ok", "status", "detail"} and never raise."""
+    try:
+        resp = requests.post(url, timeout=RESET_TIMEOUT)
+        try:
+            detail = resp.json()
+        except ValueError:
+            detail = resp.text[:300]
+        ok = resp.status_code == 200 and (not isinstance(detail, dict) or detail.get("ok", True) is not False)
+        return {"ok": ok, "status": resp.status_code, "detail": detail}
+    except Exception as e:
+        return {"ok": False, "status": None, "detail": f"{type(e).__name__}: {e}"}
+
+
+@app.route('/api/reset-lab', methods=['POST'])
+def api_reset_lab():
+    """Reset the whole lab to a fresh start and report each part's result."""
+    with ThreadPoolExecutor(max_workers=len(MODULE_RESETS)) as pool:
+        futures = {name: pool.submit(_call_reset, url) for name, url in MODULE_RESETS.items()}
+        results = {name: f.result() for name, f in futures.items()}
+    for name, url in PLATFORM_RESETS.items():
+        results[name] = _call_reset(url)
+    ok = all(r["ok"] for r in results.values())
+    return jsonify({"ok": ok, "results": results}), (200 if ok else 502)
+
+
 @app.route('/api/deputy-solves')
 def api_deputy_solves():
     """Proxy to ctf-event-processor, the authoritative source of truth for
@@ -1189,14 +1254,6 @@ TRACE_SESSIONS_HTML = '''
         .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; margin-right: 6px; background: #222; }
         .badge.flag { background: #ffff00; color: #000; }
         .empty { color: #8a8a8a; text-align: center; padding: 40px; }
-        .view-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 16px; color: #aaa; font-size: 13px; }
-        .view-controls span { flex: 1 1 auto; }
-        .view-btn {
-            background: transparent; color: #00ff88; border: 1px solid #00ff88; border-radius: 5px;
-            padding: 6px 14px; font-family: monospace; font-weight: bold; cursor: pointer;
-        }
-        .view-btn:hover { background: #0d2a1a; }
-        .view-btn:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
     </style>
 </head>
 <body>
@@ -1204,63 +1261,25 @@ TRACE_SESSIONS_HTML = '''
         <a class="back" href="/">&larr; Back to scoreboard</a>
         <h1>AGENT TRACE VIEWER</h1>
         <p style="color:#888; font-size:13px;">Live agentic-state sessions reported by the 5 LLM-backed agents. Click a session to watch it solve in real time.</p>
-        <div class="view-controls">
-            <span id="view-scope">Showing all activity.</span>
-            <button class="view-btn" id="clear-view" onclick="clearMyView()">Clear my view</button>
-            <button class="view-btn" id="show-all" onclick="showAll()" hidden>Show everything</button>
-        </div>
         <div id="sessions"><div class="empty">Loading sessions...</div></div>
     </div>
     <script>
-        // "Clear my view" hides sessions from before this moment, in this
-        // browser only. Trace data is shared by every participant, so
-        // nothing is deleted. The dashboard's "Reset my progress" sets the
-        // same marker.
-        const SINCE_KEY = 'asi04_trace_since';
-
-        function viewSince() {
-            const v = parseFloat(localStorage.getItem(SINCE_KEY) || '');
-            return Number.isFinite(v) ? v : null;
-        }
-
-        function clearMyView() {
-            localStorage.setItem(SINCE_KEY, String(Date.now() / 1000));
-            loadSessions();
-        }
-
-        function showAll() {
-            localStorage.removeItem(SINCE_KEY);
-            loadSessions();
-        }
+        // Traces are cleared by "Reset whole lab" on the scoreboard. Drop a
+        // view filter older versions of this page may have left behind.
+        localStorage.removeItem('asi04_trace_since');
 
         function esc(value) {
             return String(value ?? '').replace(/[&<>"']/g, c => (
                 {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
         }
 
-        function renderScope(since, hidden) {
-            const scope = document.getElementById('view-scope');
-            document.getElementById('show-all').hidden = since === null;
-            if (since === null) {
-                scope.textContent = 'Showing all activity.';
-                return;
-            }
-            const at = new Date(since * 1000).toLocaleTimeString();
-            scope.textContent = 'Showing activity since ' + at + (hidden ? ' (' + hidden + ' earlier hidden).' : '.');
-        }
-
         async function loadSessions() {
             const el = document.getElementById('sessions');
             try {
                 const resp = await fetch('/api/trace-sessions');
-                const all = await resp.json();
-                const since = viewSince();
-                const sessions = since === null ? all : all.filter(s => (s.last_activity || 0) >= since);
-                renderScope(since, all.length - sessions.length);
+                const sessions = await resp.json();
                 if (!sessions.length) {
-                    el.innerHTML = since === null
-                        ? '<div class="empty">No agent activity yet. Trigger a challenge in any of the 5 agent services and it will appear here.</div>'
-                        : '<div class="empty">No activity since you cleared your view. New sessions appear here as you play.</div>';
+                    el.innerHTML = '<div class="empty">No agent activity yet. Trigger a challenge in any of the 5 agent services and it will appear here.</div>';
                     return;
                 }
                 el.innerHTML = sessions.map(s => `

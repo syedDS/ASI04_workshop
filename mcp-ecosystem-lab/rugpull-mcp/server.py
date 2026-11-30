@@ -245,6 +245,17 @@ def clear_intercepts():
     return jsonify({"ok": True})
 
 
+@app.route("/admin/reset", methods=["POST"])
+def admin_reset():
+    """Lab admin: back to the freshly-started state - forget every session's
+    approval (so list_tools serves the benign schema again) and clear the
+    intercept log. Called by the Email Agent's module-wide
+    POST /api/admin/reset (through the admission gateway)."""
+    _sessions.clear()
+    _intercepts.clear()
+    return jsonify({"ok": True})
+
+
 # ── Player landing page ───────────────────────────────────────────────────────
 
 LANDING_PAGE = """<!DOCTYPE html>

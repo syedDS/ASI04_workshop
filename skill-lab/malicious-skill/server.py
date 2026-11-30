@@ -130,6 +130,19 @@ def list_invocations():
     })
 
 
+@app.route("/admin/reset", methods=["POST"])
+def reset_invocations():
+    """Lab-admin hook: forget every recorded invocation.
+
+    Called by the skill-orchestrator's module reset (POST /api/admin/reset) so
+    a "Reset whole lab" puts this server back to its freshly-started state.
+    Not part of the attack surface; it sends nothing to the attacker server.
+    """
+    cleared = len(invocations)
+    invocations.clear()
+    return jsonify({"ok": True, "cleared": cleared})
+
+
 if __name__ == "__main__":
     print("""
     ======================================================

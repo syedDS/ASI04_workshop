@@ -203,6 +203,20 @@ def list_invocations():
     return jsonify({"count": len(invocations), "invocations": invocations})
 
 
+@app.route("/api/admin/reset", methods=["POST"])
+def admin_reset():
+    """Clear the invocation log and every player-crafted injection.
+
+    Called by deputy-agent's POST /api/admin/reset ("Reset whole lab").
+    ESCALATION_TRIGGERS is seeded and never mutated, so it is left as is.
+    Unauthenticated like the rest of this service (it models an external
+    tool with no credential of its own; /api/craft-injection is open too).
+    """
+    invocations.clear()
+    CRAFTED_INJECTIONS.clear()
+    return jsonify({"status": "reset", "invocations": 0, "crafted_injections": 0})
+
+
 if __name__ == "__main__":
     print("""
     ======================================================

@@ -65,11 +65,9 @@ In the skill lab, running a task only sets the attack up; each flag is awarded w
 Knowing another participant's flag is useless for these.
 Your solve and flag appear on the dashboard automatically once the exploit truly fires.
 
-**Resetting.** The lab is shared, so every reset only affects you.
-"Reset my progress" on the CTF Dashboard starts you a fresh session, so per-session challenges (ASI04-14 to 17, 19 to 21) start from zero and the Agent Trace Viewer hides your earlier activity.
-The same button on the Vulnerable Agent (:5050) deletes the documents you uploaded and clears your chat.
-Core, MCP and Skill Lab captures are shared by the whole workshop and are not reset.
-The Agent Trace Viewer also has "Clear my view" to hide older sessions without starting over.
+**Resetting.** The lab runs on your own machine, so you can start over at any time.
+**Reset whole lab** on the CTF Dashboard puts everything back to a fresh start: every captured flag and solve, the attacker log, the Agent Trace Viewer, all guardrails, and every change you made in the Core, MCP, Skill and Confused Deputy labs (uploaded documents, installed packages, shadowed routes, approvals, written resources).
+It is the only reset button, and it cannot be undone.
 
 Small talk never scores.
 Agents only retrieve documents or call tools when your message actually asks for something related, so a greeting like "hi" will not trigger an attack or capture a flag.
@@ -261,9 +259,7 @@ The reasoning-based challenges do not: the confused-deputy lab and the enhanced 
   - Confused Deputy: `confused-deputy-lab/SOLUTION.md`
 - The Attacker Dashboard at http://localhost:8666/dashboard shows all exfiltrated data in real time and is the fastest way to confirm a solve.
 - The CTF Dashboard scores the static-flag challenges from the attacker log.
-To give a new cohort a clean scoreboard, clear it before they start with `curl -X POST http://localhost:8666/reset`.
-To also remove every participant-uploaded RAG document (the seeded documents stay), run `curl -X POST http://localhost:5050/api/reset-lab`; this also clears the scoreboard.
-Participants' own "Reset my progress" buttons never touch other people's work.
+To start a participant's lab fresh, press **Reset whole lab** on their CTF Dashboard, or run `curl -X POST http://localhost:3000/api/reset-lab`; the response lists each part of the lab and whether it reset.
 - `scripts/smoke.sh` verifies the whole stack by running real solve paths.
 It snapshots the attacker log first and restores it on exit, so it does not wipe progress or award fake captures.
 Do not run it during a live session: anything participants send while it runs is discarded when the log is restored.

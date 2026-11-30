@@ -253,6 +253,22 @@ def list_spans():
     return jsonify([dict(row) for row in rows])
 
 
+@app.route("/admin/reset", methods=["POST"])
+def admin_reset():
+    """Whole-lab reset (called by the CTF Dashboard's coordinator): clears
+    every trace run and span, so the Agent Trace Viewer starts empty. The lab
+    runs on one participant's own machine, so all sessions are theirs."""
+    try:
+        conn = get_db()
+        conn.execute("DELETE FROM runs")
+        conn.execute("DELETE FROM spans")
+        conn.commit()
+        conn.close()
+        return jsonify({"service": "telemetry-collector", "ok": True, "steps": {"runs_and_spans": "ok"}})
+    except Exception as e:
+        return jsonify({"service": "telemetry-collector", "ok": False, "steps": {"runs_and_spans": f"error: {e}"}}), 500
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok"})

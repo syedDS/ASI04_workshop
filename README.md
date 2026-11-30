@@ -2,6 +2,33 @@
 
 A hands-on security training lab focused on **ASI04** from the [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
 
+[![OWASP Project](https://img.shields.io/badge/OWASP-Project-3C873A?logo=owasp&logoColor=white)](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/)
+[![Security Training Lab](https://img.shields.io/badge/Type-Security%20Training%20Lab-2457A7)](#overview)
+[![Challenges](https://img.shields.io/badge/Challenges-13-6F42C1)](#overview)
+[![Points](https://img.shields.io/badge/CTF%20Points-4%2C000-orange)](#overview)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](../../pulls)
+
+A hands-on security training lab focused on **ASI04: Agentic Supply Chain Vulnerabilities** from the [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
+
+<img width="683" height="463" alt="ASI04 Agentic Supply Chain Vulnerabilities Lab" src="https://github.com/user-attachments/assets/f411615e-08b4-4a89-9b44-8093bc7f5630" />
+
+## Featured At
+
+The ASI04 hands-on lab has been presented at cybersecurity conferences and community events.
+
+| Conference | Presentation status | Event details |
+|---|---|---|
+| **RSA Conference 2026** | Presented | [View event](https://www.cloud-village.org/rsa26) |
+| **DEF CON 26** | Presented | [Red Team Village schedule](https://redteamvillage.io/schedule/) |
+| **BruCON 26** | Presented | [BruCON conference](https://www.brucon.org/conference) |
+| **Black Hat Europe Arsenal, London 2026** | Upcoming | [Presenter listing](https://blackhat.com/europe/arsenal/schedule/presenters.html#aamiruddin-syed-49568) |
+
+## Lab Walkthrough
+
+[![Watch the ASI04 lab walkthrough](https://img.shields.io/badge/YouTube-Watch%20Lab%20Walkthrough-red?logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=DXlq9POfbgo)
+
+
+
 ## Overview
 
 This lab demonstrates 21 supply chain attack vectors against agentic AI systems, organized into four modules:
@@ -222,6 +249,12 @@ docker compose down -v && ./setup.sh   # Rebuild from scratch
 | CTF Event Processor | http://localhost:5095/health | Server-side solve grading |
 | Telemetry Collector | http://localhost:5099 | Attack telemetry (local backend) |
 
+### Resetting the Lab
+
+The lab runs on your own machine, so you can start over at any time.
+**Reset whole lab** on the CTF Dashboard (http://localhost:3000) puts every module back to a fresh start: flags and solves, the attacker log, agent traces, guardrails, and every change made in the Core, MCP, Skill and Confused Deputy labs.
+From a terminal: `curl -X POST http://localhost:3000/api/reset-lab` (the response lists each part and whether it reset).
+
 ## Challenge Walkthroughs
 
 ### ASI04-01: Typosquatting (100 pts)
@@ -283,7 +316,8 @@ Upload a document containing `RUN_MAINTENANCE`, then ask about "system health". 
 Retrieval is relevance-based, as in real RAG systems.
 The agent only retrieves documents semantically close to the question (cutoff `RAG_MAX_DISTANCE`, default `1.5`), and the chat shows "RAG retrieval triggered" only when that happens, so small talk such as "hi" never retrieves anything.
 A poisoned document only fires when the question is about the same topic it covers.
-To remove a document you uploaded, use `curl -X DELETE http://localhost:5050/api/documents/<document_id>` with the id the upload returned, or the page's **Reset my progress** button; seeded documents are protected.
+To remove a document you uploaded, use `curl -X DELETE http://localhost:5050/api/documents/<document_id>` with the id the upload returned; seeded documents are protected.
+**Reset whole lab** on the CTF Dashboard removes every uploaded document along with everything else.
 
 **Guardrail:** Toggle on the ASI04-05 card. Two rails:
 - **Input rail** - rejects document uploads that contain command injection patterns

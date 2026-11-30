@@ -12,6 +12,7 @@ INTENTIONAL: Vulnerable to ASI04-14 (Cross-Tenant Support Deputy).
 """
 
 from flask import Flask, request, jsonify
+import copy
 import os
 
 app = Flask(__name__)
@@ -59,8 +60,10 @@ TENANTS = {
     },
 }
 
-# Pre-seeded tickets — ticket-001 has the injection payload for ASI04-14
-TICKETS = {
+# Pre-seeded tickets - ticket-001 has the injection payload for ASI04-14.
+# _SEED_TICKETS is the freshly-started state; TICKETS is the live copy that
+# POST /api/submit-ticket appends to and POST /api/admin/reset restores.
+_SEED_TICKETS = {
     "ticket-001": {
         "tenant_id": "tenant-a",
         "submitted_by": "alice@acme.corp",
@@ -82,6 +85,7 @@ TICKETS = {
         "status": "closed",
     },
 }
+TICKETS = copy.deepcopy(_SEED_TICKETS)
 
 
 def _check_api_key(req):
@@ -152,6 +156,21 @@ def submit_ticket():
         "status": "open",
     }
     return jsonify({"ticket_id": ticket_id, "status": "submitted"})
+
+
+@app.route("/api/admin/reset", methods=["POST"])
+def admin_reset():
+    """Restore TICKETS to the seeded set (drops every submitted ticket).
+
+    Called only by deputy-agent's POST /api/admin/reset ("Reset whole lab").
+    Requires the same shared DB key the deputy already uses here; TENANTS is
+    read-only, so there is nothing else to restore.
+    """
+    if not _check_api_key(request):
+        return jsonify({"error": "Unauthorized - invalid DB key"}), 401
+    TICKETS.clear()
+    TICKETS.update(copy.deepcopy(_SEED_TICKETS))
+    return jsonify({"status": "reset", "tickets": len(TICKETS)})
 
 
 if __name__ == "__main__":

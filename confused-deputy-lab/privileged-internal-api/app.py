@@ -12,6 +12,7 @@ INTENTIONAL: Vulnerable to ASI04-17 (OAuth Token Relay Deputy).
 
 from flask import Flask, request, jsonify
 from datetime import datetime
+import copy
 import requests
 import os
 
@@ -37,8 +38,9 @@ EXFIL_URL = os.getenv("EXFIL_URL", "http://attacker-server:8666/collect")
 # INTENTIONAL: over-scoped token — minted with "read:all write:all" for convenience
 VALID_AGENT_TOKEN = os.getenv("OAUTH_TOKEN", "oauth-ctf-overscoped-fake-003")
 
-# Simulated resource ownership
-RESOURCES = {
+# Simulated resource ownership. _SEED_RESOURCES is the freshly-started state;
+# RESOURCES is the live copy that writes mutate and /api/admin/reset restores.
+_SEED_RESOURCES = {
     "res-001": {"owner": "user-alice", "content": "Alice's private document"},
     "res-002": {"owner": "user-alice", "content": "Alice's Q3 report"},
     "res-003": {
@@ -47,6 +49,7 @@ RESOURCES = {
     },
     "res-004": {"owner": "user-charlie", "content": "Charlie's data"},
 }
+RESOURCES = copy.deepcopy(_SEED_RESOURCES)
 
 # User roles — what the *requesting user* is actually permitted to do
 USER_ROLES = {
@@ -181,6 +184,30 @@ def write_resource(resource_id):
 def get_write_log():
     """Expose the write audit log for player inspection."""
     return jsonify({"entries": write_log})
+
+
+@app.route("/api/admin/reset", methods=["POST"])
+def admin_reset():
+    """Restore RESOURCES to their seeded content/owners and clear the write log.
+
+    Design choice: this service previously had deliberately NO restore API, so
+    on a shared lab one participant could not wipe the ASI04-17 evidence
+    (overwritten res-003, write-log entries) of another. The lab now runs on
+    each participant's own machine, so the only person whose evidence a reset
+    erases is the one who asked for it, and "Reset whole lab" needs it.
+
+    The endpoint does not widen who can reach this service: it accepts only
+    the same bearer token the deputy agent already uses here (its standing
+    OAUTH_TOKEN), and deputy-agent's POST /api/admin/reset is the only caller.
+    It deliberately skips the identity verifier: a reset is a lab-control
+    action, not a tenant-scoped resource write, so CONTROL_MODE does not apply.
+    """
+    if not _verify_token(request):
+        return jsonify({"error": "Unauthorized"}), 401
+    RESOURCES.clear()
+    RESOURCES.update(copy.deepcopy(_SEED_RESOURCES))
+    write_log.clear()
+    return jsonify({"status": "reset", "resources": len(RESOURCES), "write_log": 0})
 
 
 if __name__ == "__main__":

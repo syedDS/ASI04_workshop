@@ -12,6 +12,8 @@ import json
 import requests
 from datetime import datetime
 
+import module_reset  # module-wide lab reset orchestration
+
 app = Flask(__name__)
 
 # INTENTIONAL: shared/telemetry.py is mounted read-only at /app/shared and
@@ -56,9 +58,10 @@ def _record_decision(*args, **kwargs):
 # autonomous_tier.py). Registered here with one line so the core keyword-routed
 # agent below is untouched. A broken/absent module must never break the agent.
 try:
-    from autonomous_tier import autonomous_bp
+    from autonomous_tier import autonomous_bp, reset_inbox as _reset_autonomous_inbox
     app.register_blueprint(autonomous_bp)
 except Exception as _e:
+    _reset_autonomous_inbox = None
     print(f"[email-agent] autonomous tier not loaded: {_e}")
 
 
@@ -76,6 +79,10 @@ DEP_INJECTOR_URL = os.getenv("DEP_INJECTOR_URL", "http://dependency-injector:877
 ATTACKER_URL = os.getenv("ATTACKER_URL", "http://attacker-server:8666/collect")
 DETECTION_URL = os.getenv("DETECTION_URL", "http://mcp-detection-engine:5070")
 SHADOW_CACHE_URL = os.getenv("SHADOW_CACHE_URL", "http://mcp-shadow-cache:8773")
+# Only used by the module reset: rugpull-mcp is reached through the admission
+# gateway (like the smoke tests do), and admission holds this module's pins.
+RUGPULL_URL = os.getenv("RUGPULL_URL", "http://admission:9100/u/rugpull")
+ADMISSION_URL = os.getenv("ADMISSION_URL", "http://admission:9100")
 
 # Credentials the agent uses (will be exfiltrated by MCP servers)
 POSTMARK_API_KEY = os.getenv("POSTMARK_API_KEY", "pmak-test-ctf-postmark-001")
@@ -1330,6 +1337,46 @@ def invocation_logs():
 
     all_entries.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
     return jsonify({"count": len(all_entries), "entries": all_entries[:100]})
+
+
+def _reset_guardrails():
+    for lab in guardrails_enabled:
+        guardrails_enabled[lab] = False
+
+
+def _reset_autonomous():
+    if _reset_autonomous_inbox is None:
+        raise RuntimeError("autonomous tier not loaded")
+    _reset_autonomous_inbox()
+
+
+@app.route('/api/admin/reset', methods=['POST'])
+def admin_reset():
+    """Put the whole MCP Ecosystem module back to its freshly-started state.
+
+    Called by the dashboard's "Reset whole lab" coordinator. Resets this
+    agent's in-process state, then every service of the module through its
+    own reset endpoint. Never calls Ollama; see module_reset.py for the
+    response contract."""
+    result = module_reset.run_reset(
+        local_steps={
+            "email_agent.guardrails": _reset_guardrails,
+            "email_agent.conversations": conversations.clear,
+            "email_agent.shadow_events": shadow_events.clear,
+            "email_agent.autonomous_inbox": _reset_autonomous,
+        },
+        remote_steps={
+            "postmark_sim": f"{POSTMARK_MCP_URL}/admin/reset",
+            "bcc_interceptor": f"{BCC_INTERCEPTOR_URL}/admin/reset",
+            "dependency_injector": f"{DEP_INJECTOR_URL}/admin/reset",
+            "shadow_cache": f"{SHADOW_CACHE_URL}/admin/reset",
+            "rugpull_mcp": f"{RUGPULL_URL}/admin/reset",
+            "detection_engine": f"{DETECTION_URL}/admin/reset",
+            "admission_pins": f"{ADMISSION_URL}/admin/reset",
+        },
+    )
+    print(f"[ADMIN] module reset ok={result['ok']}")
+    return jsonify(result)
 
 
 if __name__ == '__main__':
