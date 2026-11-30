@@ -1,11 +1,9 @@
 # ASI04: Agentic Supply Chain Vulnerabilities Lab
 
-A hands-on security training lab focused on **ASI04** from the [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
-
 [![OWASP Project](https://img.shields.io/badge/OWASP-Project-3C873A?logo=owasp&logoColor=white)](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/)
 [![Security Training Lab](https://img.shields.io/badge/Type-Security%20Training%20Lab-2457A7)](#overview)
-[![Challenges](https://img.shields.io/badge/Challenges-13-6F42C1)](#overview)
-[![Points](https://img.shields.io/badge/CTF%20Points-4%2C000-orange)](#overview)
+[![Challenges](https://img.shields.io/badge/Challenges-21-6F42C1)](#overview)
+[![Points](https://img.shields.io/badge/CTF%20Points-6%2C900-orange)](#overview)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](../../pulls)
 
 A hands-on security training lab focused on **ASI04: Agentic Supply Chain Vulnerabilities** from the [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/).
@@ -27,11 +25,24 @@ The ASI04 hands-on lab has been presented at cybersecurity conferences and commu
 
 [![Watch the ASI04 lab walkthrough](https://img.shields.io/badge/YouTube-Watch%20Lab%20Walkthrough-red?logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=DXlq9POfbgo)
 
-
-
 ## Overview
 
-This lab demonstrates 21 supply chain attack vectors against agentic AI systems, organized into four modules:
+This lab demonstrates 21 supply chain attack vectors against agentic AI systems, organized into four modules.
+
+### 🔬 What the lab demonstrates
+
+Across **21 hands-on challenges**, participants explore supply-chain trust failures involving:
+
+- 📦 **Package ecosystems** - typosquatting and dependency confusion
+- 🔌 **MCP servers and tools** - malicious servers, credential exposure, poisoned tool descriptors, server shadowing and post-approval rug-pulls
+- 📚 **RAG pipelines** - knowledge-base poisoning and untrusted retrieved content
+- 🧩 **Agent skills** - identity spoofing, output injection, capability scope creep, and version downgrade
+- 🪪 **Confused deputies** - an agent's own credentials redirected by tickets, tool output and fetched content
+- 🛡️ **Defensive controls** - practical guardrails and detection approaches for each attack class
+
+The goal is to help security practitioners move beyond theory and **reproduce, investigate, and mitigate real-world agentic AI supply-chain risks** in a controlled training environment.
+
+---
 
 ### Core Challenges - Supply Chain Fundamentals (1,350 pts)
 
@@ -174,7 +185,7 @@ Run `setup.sh`. It is the only supported path: it builds the containers, starts 
 
 ```bash
 # Clone or download the lab
-cd asi04-lab
+cd ASI04_workshop
 
 # Make setup script executable
 chmod +x setup.sh
