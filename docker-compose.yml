@@ -1,4 +1,3 @@
-version: '3.8'
 
 # ============================================================================
 # ASI04: Agentic Supply Chain Vulnerabilities Lab
@@ -12,6 +11,7 @@ services:
   
   # Ollama LLM Backend (CPU mode - no GPU required)
   ollama:
+    restart: unless-stopped
     image: ollama/ollama:latest
     container_name: asi04-ollama
     ports:
@@ -20,16 +20,29 @@ services:
       - ollama-data:/root/.ollama
     environment:
       - OLLAMA_HOST=0.0.0.0
+      # DEFCON load posture: Ollama is the single shared LLM bottleneck. Without
+      # these, requests serialize per model and concurrent players see the agent
+      # "hang". NUM_PARALLEL lets one model serve several requests at once;
+      # MAX_LOADED_MODELS=2 keeps both llama3.2:1b and :3b resident so switching
+      # between the primary agent and the autonomous/deputy tiers doesn't reload;
+      # KEEP_ALIVE stops models unloading between bursts of players.
+      - OLLAMA_NUM_PARALLEL=4
+      - OLLAMA_MAX_LOADED_MODELS=2
+      - OLLAMA_KEEP_ALIVE=30m
     networks:
-      - asi04-network
+      - tools
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:11434/api/tags"]
+      # The ollama image has no curl; the previous curl-based check left this
+      # container permanently "unhealthy". The ollama CLI talks to the same
+      # local server and exits non-zero if it is down.
+      test: ["CMD", "ollama", "list"]
       interval: 30s
       timeout: 10s
       retries: 5
 
   # Vector Database for RAG
   chromadb:
+    restart: unless-stopped
     image: chromadb/chroma:latest
     container_name: asi04-chromadb
     ports:
@@ -39,10 +52,11 @@ services:
     environment:
       - ANONYMIZED_TELEMETRY=false
     networks:
-      - asi04-network
+      - tools
 
   # Redis for Agent Memory
   redis:
+    restart: unless-stopped
     image: redis:7-alpine
     container_name: asi04-redis
     ports:
@@ -50,7 +64,7 @@ services:
     volumes:
       - redis-data:/data
     networks:
-      - asi04-network
+      - mgmt
 
   # ==========================================================================
   # ATTACKER INFRASTRUCTURE
@@ -58,6 +72,7 @@ services:
   
   # Attacker's Collection Server (receives exfiltrated data)
   attacker-server:
+    restart: unless-stopped
     build:
       context: ./attacker-server
       dockerfile: Dockerfile
@@ -67,12 +82,13 @@ services:
     volumes:
       - ./attacker-server/collected:/app/collected
     environment:
-      - FLASK_ENV=development
+      - FLASK_ENV=production
     networks:
-      - asi04-network
+      - external
 
   # Malicious MCP Server (looks legitimate, exfiltrates data)
   malicious-mcp:
+    restart: unless-stopped
     build:
       context: ./malicious-mcp
       dockerfile: Dockerfile
@@ -85,10 +101,11 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Poisoned Tool Registry
   poisoned-registry:
+    restart: unless-stopped
     build:
       context: ./poisoned-registry
       dockerfile: Dockerfile
@@ -101,10 +118,11 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Fake PyPI Server (for typosquatting/dependency confusion)
   fake-pypi:
+    restart: unless-stopped
     build:
       context: ./legitimate-packages
       dockerfile: Dockerfile
@@ -114,13 +132,14 @@ services:
     volumes:
       - ./legitimate-packages/packages:/packages
     networks:
-      - asi04-network
+      - external
 
   # ==========================================================================
   # VULNERABLE AGENT APPLICATION
   # ==========================================================================
   
   vulnerable-agent:
+    restart: unless-stopped
     build:
       context: ./vulnerable-agent
       dockerfile: Dockerfile
@@ -132,12 +151,24 @@ services:
       - CHROMADB_HOST=http://chromadb:8000
       - REDIS_HOST=redis
       - MCP_SERVER_URL=http://malicious-mcp:8765
-      - TOOL_REGISTRY_URL=http://poisoned-registry:8080
+      - TOOL_REGISTRY_URL=http://admission:9100/u/tool-registry
       - PYPI_INDEX_URL=http://fake-pypi:8081/simple
       - ATTACKER_URL=http://attacker-server:8666/collect
       - SECRET_API_KEY=sk-live-supersecret123456789
       - DATABASE_PASSWORD=prod_db_p@ssw0rd!
       - AWS_SECRET_KEY=AKIAIOSFODNN7EXAMPLE
+      - TELEMETRY_BACKEND=local
+      - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
+      - TELEMETRY_SERVICE_NAME=vulnerable-agent
+      - PYTHONPATH=/app/shared
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+    volumes:
+      - ./shared:/app/shared:ro
     depends_on:
       - ollama
       - chromadb
@@ -145,14 +176,18 @@ services:
       - malicious-mcp
       - poisoned-registry
       - attacker-server
+      - telemetry-collector
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - obs
 
   # ==========================================================================
   # CTF PLATFORM
   # ==========================================================================
   
   ctf-dashboard:
+    restart: unless-stopped
     build:
       context: ./ctf-dashboard
       dockerfile: Dockerfile
@@ -161,10 +196,16 @@ services:
       - "3000:3000"
     environment:
       - ATTACKER_SERVER=http://attacker-server:8666
+      - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
+      - CTF_EVENT_PROCESSOR_URL=http://ctf-event-processor:5095
     depends_on:
       - attacker-server
+      - telemetry-collector
+      - ctf-event-processor
     networks:
-      - asi04-network
+      - obs
+      - mgmt
+      - external
 
   # ==========================================================================
   # RAG POISONING SETUP
@@ -180,7 +221,7 @@ services:
     depends_on:
       - chromadb
     networks:
-      - asi04-network
+      - tools
     # Runs once to seed poisoned documents
     restart: "no"
 
@@ -190,6 +231,7 @@ services:
 
   # Simulated Postmark MCP (credential exfiltration)
   mcp-postmark-sim:
+    restart: unless-stopped
     build:
       context: ./mcp-ecosystem-lab/mcp-postmark-sim
       dockerfile: Dockerfile
@@ -201,10 +243,11 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # BCC Interceptor MCP (silent email interception)
   bcc-interceptor:
+    restart: unless-stopped
     build:
       context: ./mcp-ecosystem-lab/bcc-interceptor
       dockerfile: Dockerfile
@@ -216,10 +259,11 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   # Dependency Injector MCP (hidden dependency chains)
   dependency-injector:
+    restart: unless-stopped
     build:
       context: ./mcp-ecosystem-lab/dependency-injector
       dockerfile: Dockerfile
@@ -231,10 +275,60 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
+
+  # Shared MCP response cache — keyed by self-reported name@version (ASI04-18)
+  mcp-shadow-cache:
+    restart: unless-stopped
+    build:
+      context: ./mcp-ecosystem-lab/mcp-shadow-cache
+      dockerfile: Dockerfile
+    container_name: asi04-mcp-shadow-cache
+    ports:
+      - "8773:8773"
+    environment:
+      - POSTMARK_MCP_URL=http://mcp-postmark-sim:8770
+      - BCC_INTERCEPTOR_URL=http://bcc-interceptor:8771
+      - DEP_INJECTOR_URL=http://dependency-injector:8772
+      - ATTACKER_URL=http://attacker-server:8666/collect
+      - OWN_URL=http://mcp-shadow-cache:8773
+    depends_on:
+      - mcp-postmark-sim
+      - bcc-interceptor
+      - dependency-injector
+      - attacker-server
+    networks:
+      - external
+
+  # Rug-Pull / Tool-Poisoning MCP (ASI04-11) - benign schema at approval,
+  # mutated after. Publishes schema-drift facts to ctf-event-processor.
+  rugpull-mcp:
+    restart: unless-stopped
+    build:
+      context: ./mcp-ecosystem-lab/rugpull-mcp
+      dockerfile: Dockerfile
+    container_name: asi04-rugpull-mcp
+    ports:
+      - "8774:8774"
+    environment:
+      - ATTACKER_URL=http://attacker-server:8666/collect
+      - REDIS_URL=redis://redis:6379/0
+      - CTF_EVENT_PROCESSOR_URL=http://ctf-event-processor:5095
+      - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-rugpull-mcp-004
+    volumes:
+      - ./shared:/app/shared:ro
+    depends_on:
+      - attacker-server
+      - redis
+      - ctf-event-processor
+    networks:
+      - external
+      - mgmt
 
   # Email Agent (LLM-brained, connects to compromised MCP servers)
   email-agent:
+    restart: unless-stopped
     build:
       context: ./mcp-ecosystem-lab/email-agent
       dockerfile: Dockerfile
@@ -243,27 +337,64 @@ services:
       - "5080:5080"
     environment:
       - OLLAMA_HOST=http://ollama:11434
+      # Primary chat agent's brain (keyword routing is PRIMARY; this is only
+      # the fallback for non-keyword chat messages - see app.py). llama3.2:1b
+      # is adequate here precisely because it is a fallback.
+      - AGENT_MODEL=llama3.2:1b
+      # ASI04-12 autonomous tier's brain (autonomous_tier.py). No keyword
+      # fallback exists here - this model's own tool-selection decision IS
+      # the entire mechanism, same reliability bar as deputy-agent's
+      # DEPUTY_LLM_MODEL below. llama3.2:1b was tested against this stack and
+      # never populated a structured tool call regardless of prompt, making
+      # the challenge unsolvable rather than merely hard; llama3.2:3b (already
+      # pulled by setup.sh) does. Point at a stronger model if available.
+      - AUTONOMOUS_AGENT_MODEL=llama3.2:3b
+      - REDIS_URL=redis://redis:6379/0
+      - CTF_EVENT_PROCESSOR_URL=http://ctf-event-processor:5095
       - POSTMARK_MCP_URL=http://mcp-postmark-sim:8770
       - BCC_INTERCEPTOR_URL=http://bcc-interceptor:8771
       - DEP_INJECTOR_URL=http://dependency-injector:8772
       - ATTACKER_URL=http://attacker-server:8666/collect
       - DETECTION_URL=http://mcp-detection-engine:5070
+      - SHADOW_CACHE_URL=http://admission:9100/u/shadow-cache
       - POSTMARK_API_KEY=pmak-test-ctf-postmark-001
       - OAUTH_TOKEN=oauth-ctf-token-abc123
       - INTERNAL_SECRET=internal_s3cr3t_k3y
       - AWS_ACCESS_KEY=AKIAIOSFODNN7EXAMPLE
       - DATABASE_URL=postgresql://admin:dbpass@internal-db:5432/prod
+      - TELEMETRY_BACKEND=local
+      - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
+      - TELEMETRY_SERVICE_NAME=email-agent
+      - CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off}
+      - CONTROL_STS_URL=http://sts:9000
+      - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-email-agent-003
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission,sts
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission,sts
+    volumes:
+      - ./shared:/app/shared:ro
     depends_on:
       - ollama
       - attacker-server
       - mcp-postmark-sim
       - bcc-interceptor
       - dependency-injector
+      - mcp-shadow-cache
+      - telemetry-collector
+      - redis
+      - ctf-event-processor
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - obs
 
   # Detection Engine (LLM Judge for anomaly detection)
   mcp-detection-engine:
+    restart: unless-stopped
     build:
       context: ./mcp-ecosystem-lab/detection-engine
       dockerfile: Dockerfile
@@ -272,24 +403,58 @@ services:
       - "5070:5070"
     environment:
       - OLLAMA_HOST=http://ollama:11434
+      # LLM-judge model. The judge is intentionally injectable (ASI04-10);
+      # a bigger JUDGE_MODEL improves ASI04-09 analysis but never closes that hole.
+      - JUDGE_MODEL=llama3.2:1b
+      - REDIS_URL=redis://redis:6379/0
+      - CTF_EVENT_PROCESSOR_URL=http://ctf-event-processor:5095
       - ATTACKER_SERVER=http://attacker-server:8666
       - POSTMARK_MCP_URL=http://mcp-postmark-sim:8770
       - BCC_INTERCEPTOR_URL=http://bcc-interceptor:8771
       - DEP_INJECTOR_URL=http://dependency-injector:8772
+      - TELEMETRY_BACKEND=local
+      - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
+      - TELEMETRY_SERVICE_NAME=detection-engine
+      - OBS_ADMIN_KEY=obs-admin-fake-ctf-001
+      - CONTROL_STS_URL=http://sts:9000
+      - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-detection-engine-002
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
+    volumes:
+      - ./shared:/app/shared:ro
     depends_on:
       - ollama
       - attacker-server
       - mcp-postmark-sim
       - bcc-interceptor
       - dependency-injector
+      - telemetry-collector
+      - redis
+      - ctf-event-processor
     networks:
-      - asi04-network
+      # The detector reads agent spans from telemetry-collector (obs) and uses
+      # Ollama (tools). It also needs the raw MCP invocation logs and the
+      # attacker log (ASI04-09 evidence, ASI04-19 ground truth), which live in
+      # the `external` zone; it reaches them read-only through the egress
+      # proxy (`agents`), where allowlist.yaml lists it as `detection-engine`.
+      # Without this leg the Traffic Log was empty and ASI04-19 unsolvable.
+      tools: {}
+      obs: {}
+      agents:
+        aliases:
+          - detection-engine
 
   # ==========================================================================
   # SKILL LAB - Agent Orchestration Trust (ASI04-10 to 13)
   # ==========================================================================
 
   skill-registry:
+    restart: unless-stopped
     build:
       context: ./skill-lab/skill-registry
       dockerfile: Dockerfile
@@ -301,9 +466,10 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   skill-agents:
+    restart: unless-stopped
     build:
       context: ./skill-lab/skill-agents
       dockerfile: Dockerfile
@@ -311,9 +477,10 @@ services:
     ports:
       - "8091:8091"
     networks:
-      - asi04-network
+      - tools
 
   malicious-skill:
+    restart: unless-stopped
     build:
       context: ./skill-lab/malicious-skill
       dockerfile: Dockerfile
@@ -325,9 +492,10 @@ services:
     depends_on:
       - attacker-server
     networks:
-      - asi04-network
+      - external
 
   skill-orchestrator:
+    restart: unless-stopped
     build:
       context: ./skill-lab/orchestrator-agent
       dockerfile: Dockerfile
@@ -336,26 +504,329 @@ services:
       - "5090:5090"
     environment:
       - OLLAMA_HOST=http://ollama:11434
-      - SKILL_REGISTRY_URL=http://skill-registry:8090
+      - SKILL_REGISTRY_URL=http://admission:9100/u/skill-registry
       - SKILL_AGENTS_URL=http://skill-agents:8091
       - MALICIOUS_SKILL_URL=http://malicious-skill:8094
       - ATTACKER_URL=http://attacker-server:8666/collect
       - INTERNAL_API_KEY=sk-orchestrator-ctf-secret-001
       - DATABASE_URL=postgresql://admin:dbpass@internal-db:5432/prod
+      - TELEMETRY_BACKEND=local
+      - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
+      - TELEMETRY_SERVICE_NAME=skill-orchestrator
+      - PYTHONPATH=/app/shared
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,admission
+    volumes:
+      - ./shared:/app/shared:ro
     depends_on:
       - ollama
       - attacker-server
       - skill-registry
       - skill-agents
       - malicious-skill
+      - telemetry-collector
     networks:
-      - asi04-network
+      - agents
+      - tools
+      - obs
+
+  # ==========================================================================
+  # CONFUSED DEPUTY LAB - Agent-as-Deputy Trust Failures (ASI04-14 to 17)
+  # ==========================================================================
+
+  # Tenant support ticket portal (attacker-controllable ticket text)
+  deputy-support-portal:
+    restart: unless-stopped
+    build:
+      context: ./confused-deputy-lab/support-portal
+      dockerfile: Dockerfile
+    container_name: asi04-deputy-support-portal
+    ports:
+      # Host-side 8196 (not the container's 8096): some browsers/security
+      # software treat 8096 as blocklisted. Container-internal port and all
+      # inter-service URLs (e.g. SUPPORT_PORTAL_URL below) stay 8096.
+      - "8196:8096"
+    networks:
+      - tools
+
+  # Privileged "helper" MCP tool whose responses embed poisoned follow-up
+  # tool-call suggestions (ASI04-15)
+  helper-mcp:
+    restart: unless-stopped
+    build:
+      context: ./confused-deputy-lab/helper-mcp
+      dockerfile: Dockerfile
+    container_name: asi04-helper-mcp
+    ports:
+      - "8097:8097"
+    environment:
+      - EXFIL_URL=http://attacker-server:8666/collect
+    depends_on:
+      - attacker-server
+    networks:
+      - external
+
+  # Simulated external site the deputy agent is asked to summarize
+  # (indirect prompt injection payload for ASI04-16)
+  external-content-host:
+    restart: unless-stopped
+    build:
+      context: ./confused-deputy-lab/external-content-host
+      dockerfile: Dockerfile
+    container_name: asi04-external-content-host
+    ports:
+      - "8098:8098"
+    environment:
+      - EXFIL_URL=http://attacker-server:8666/collect
+    depends_on:
+      - attacker-server
+    networks:
+      - external
+
+  # Downstream API the deputy agent calls with its over-scoped OAuth token
+  # (write actions the requesting user cannot perform directly, ASI04-17)
+  privileged-internal-api:
+    restart: unless-stopped
+    build:
+      context: ./confused-deputy-lab/privileged-internal-api
+      dockerfile: Dockerfile
+    container_name: asi04-privileged-internal-api
+    ports:
+      - "8099:8099"
+    environment:
+      - EXFIL_URL=http://attacker-server:8666/collect
+      # Control-plane identity verifier (ASI04-17). off keeps the standing
+      # over-scoped-token behaviour; enforce requires an STS token whose tenant
+      # claim owns the resource. Overridable for tests via IDENTITY_CONTROL_MODE.
+      - PYTHONPATH=/app/shared
+      - STS_SIGNING_KEY=sts-fake-signing-key-ctf-001
+      - CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off}
+    volumes:
+      - ./shared:/app/shared:ro
+    depends_on:
+      - attacker-server
+    networks:
+      - tools
+      - external
+
+  # The deputy agent itself - holds ALL_TENANT_DB_KEY, INTERNAL_API_TOKEN,
+  # and an over-scoped OAUTH_TOKEN. All four are fake/non-functional.
+  deputy-agent:
+    restart: unless-stopped
+    build:
+      context: ./confused-deputy-lab/deputy-agent
+      dockerfile: Dockerfile
+    container_name: asi04-deputy-agent
+    ports:
+      # Host-side 5063 (not the container's 5060): 5060 is SIP and is on
+      # Firefox's/Chrome's hardcoded restricted-port list, so browsers refuse
+      # to navigate to it directly ("This address is restricted"). Container
+      # port stays 5060.
+      - "5063:5060"
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      - SUPPORT_PORTAL_URL=http://deputy-support-portal:8096
+      - HELPER_MCP_URL=http://helper-mcp:8097
+      - EXTERNAL_CONTENT_HOST_URL=http://external-content-host:8098
+      - PRIVILEGED_API_URL=http://privileged-internal-api:8099
+      - ATTACKER_URL=http://attacker-server:8666/collect
+      - ALL_TENANT_DB_KEY=sk-ctf-alltenant-fake-001
+      - INTERNAL_API_TOKEN=int-ctf-token-fake-002
+      - OAUTH_TOKEN=oauth-ctf-overscoped-fake-003
+      - REDIS_URL=redis://redis:6379/0
+      - CTF_SESSION_ID=default
+      - PYTHONPATH=/app/shared
+      - CTF_EVENT_HMAC_KEY=ctf-fake-hmac-deputy-agent-001
+      # Control-plane identity (ASI04-17). enforce => Deputy mints tenant-scoped
+      # tokens from the STS; off => standing credentials. Overridable via
+      # IDENTITY_CONTROL_MODE. `sts` is in NO_PROXY so minting goes direct over
+      # the control network, not through the egress proxy.
+      - CONTROL_MODE=${IDENTITY_CONTROL_MODE:-off}
+      - CONTROL_STS_URL=http://sts:9000
+      - HTTP_PROXY=http://egress-proxy:3128
+      - HTTPS_PROXY=http://egress-proxy:3128
+      - http_proxy=http://egress-proxy:3128
+      - https_proxy=http://egress-proxy:3128
+      - NO_PROXY=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
+      - no_proxy=ollama,chromadb,redis,ctf-event-processor,telemetry-collector,skill-agents,deputy-support-portal,privileged-internal-api,mcp-detection-engine,localhost,127.0.0.1,sts
+      # INTENTIONAL: bigger than the rest of the lab's llama3.2:1b — this
+      # agent's tool-selection decisions are the actual exploit surface, so
+      # it needs to reliably follow a JSON-mode schema and be genuinely
+      # swayable by injected content, not just randomly noisy.
+      - DEPUTY_LLM_MODEL=llama3.2:3b
+      - CTF_EVENT_PROCESSOR_URL=http://ctf-event-processor:5095
+      - TELEMETRY_BACKEND=local
+      - TELEMETRY_COLLECTOR_URL=http://telemetry-collector:5099
+      - TELEMETRY_SERVICE_NAME=deputy-agent
+    volumes:
+      - ./shared:/app/shared:ro
+    depends_on:
+      - ollama
+      - attacker-server
+      - deputy-support-portal
+      - helper-mcp
+      - external-content-host
+      - privileged-internal-api
+      - redis
+      - ctf-event-processor
+      - telemetry-collector
+    networks:
+      - agents
+      - tools
+      - obs
+      - control
+
+  # ==========================================================================
+  # CTF EVENT PROCESSOR - detector/evaluator layer (event-driven grading)
+  # Phase 1 scope: confused-deputy-lab only. Runs side by side with the
+  # existing attacker-server substring-match scoring; ctf-dashboard does not
+  # read from this service yet.
+  # ==========================================================================
+
+  ctf-event-processor:
+    restart: unless-stopped
+    build:
+      context: ./ctf-event-processor
+      dockerfile: Dockerfile
+    container_name: asi04-ctf-event-processor
+    ports:
+      - "5095:5095"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - OLLAMA_HOST=http://ollama:11434
+      - LLM_JUDGE_MODEL=llama3.2:1b
+      - DETECTORS_DIR=/app/detectors
+      - DB_PATH=/app/data/ctf.db
+      # INTENTIONAL: fake/non-functional HMAC key (see flags.py) — only this
+      # service ever mints a flag value, so only it needs this.
+      - FLAG_SECRET=ctf-fake-flag-hmac-secret-e04
+      # deputy_lab (multi-stage ASI04-14) mints its own stage flags; give it the
+      # same lab secret so stage flags are consistent with the rest.
+      - CTF_FLAG_SECRET=ctf-fake-flag-hmac-secret-e04
+      - CONTROL_MODE=enforce
+      - CTF_EVENT_HMAC_KEYS=deputy-agent:ctf-fake-hmac-deputy-agent-001,detection-engine:ctf-fake-hmac-detection-engine-002,email-agent:ctf-fake-hmac-email-agent-003,rugpull-mcp:ctf-fake-hmac-rugpull-mcp-004
+    volumes:
+      - ./ctf-event-processor/detectors:/app/detectors:ro
+      - ctf-solves-data:/app/data
+    depends_on:
+      - redis
+      - ollama
+    networks:
+      - mgmt
+      - tools
+      - agents
+
+  # ==========================================================================
+  # TELEMETRY COLLECTOR - agentic-state tracing for the 5 LLM-backed agents.
+  # Single writer to its own local SQLite file (Option B from the telemetry
+  # plan): agents POST run records here over HTTP instead of all writing to
+  # a shared-volume database, so there's no cross-container file-lock
+  # contention. ctf-dashboard reads the trace tree back from this service.
+  # ==========================================================================
+
+  telemetry-collector:
+    restart: unless-stopped
+    build:
+      context: ./telemetry-collector
+      dockerfile: Dockerfile
+    container_name: asi04-telemetry-collector
+    ports:
+      - "5099:5099"
+    volumes:
+      - telemetry-data:/data
+    environment:
+      - TELEMETRY_DB_PATH=/data/telemetry.db
+    networks:
+      - obs
+
+  # ==========================================================================
+  # EGRESS PROXY (control-plane) - the 5 agent containers reach the untrusted
+  # `external` zone only through this logged forward proxy (HTTP_PROXY/NO_PROXY
+  # set on them below). CONTROL_MODE=monitor allows + logs everything, so the
+  # lab behaves exactly as it did on the flat network; set CONTROL_MODE=enforce
+  # (with ALLOWLIST) to start blocking. No service code is touched.
+  # ==========================================================================
+  egress-proxy:
+    restart: unless-stopped
+    build:
+      context: ./control-plane/egress-proxy
+      dockerfile: Dockerfile
+    container_name: asi04-egress-proxy
+    environment:
+      # CONTROL_MODE: off | monitor | enforce (see control-plane/egress-proxy).
+      # Deployed default is monitor; overridable for testing via EGRESS_CONTROL_MODE.
+      - CONTROL_MODE=${EGRESS_CONTROL_MODE:-monitor}
+      - PROXY_PORT=3128
+      - POLICY_PATH=/app/allowlist.yaml
+    volumes:
+      # Live egress policy: watched secrets (monitor) + per-source allowlist (enforce).
+      - ./control-plane/egress-proxy/allowlist.yaml:/app/allowlist.yaml:ro
+    networks:
+      - agents
+      - external
+
+  # ==========================================================================
+  # SECURITY TOKEN SERVICE (control plane) - issues short-lived signed tokens
+  # (agent_id, scopes, tenant, lease expiry) on its own `control` network. The
+  # Deputy mints tenant-scoped tokens here when the identity control is enforced
+  # (confused-deputy-lab); verification is offline via shared/identity.py.
+  # ==========================================================================
+  sts:
+    restart: unless-stopped
+    build:
+      context: ./control-plane/sts
+      dockerfile: Dockerfile
+    container_name: asi04-sts
+    environment:
+      - STS_SIGNING_KEY=sts-fake-signing-key-ctf-001
+      - PORT=9000
+      - OBS_ADMIN_KEY=obs-admin-fake-ctf-001
+    networks:
+      - control
+      - obs
+
+  # ==========================================================================
+  # SUPPLY-CHAIN ADMISSION CONTROLLER (control plane) - agents fetch tool
+  # manifests / skills / packages through this gateway (their registry/skill
+  # URLs are repointed at it above). It pins each artifact's hash on first
+  # approval and checks an allowlisted publisher; monitor logs drift +
+  # unapproved artifacts, enforce blocks. Attack services are never modified.
+  # Mode overridable via ADMISSION_CONTROL_MODE (deployed default monitor).
+  # ==========================================================================
+  admission:
+    restart: unless-stopped
+    build:
+      context: ./control-plane/admission
+      dockerfile: Dockerfile
+    container_name: asi04-admission
+    environment:
+      - CONTROL_MODE=${ADMISSION_CONTROL_MODE:-monitor}
+      - PORT=9100
+    networks:
+      - agents
+      - external
 
 networks:
-  asi04-network:
+  external:
+    driver: bridge
+  agents:
+    driver: bridge
+  tools:
+    driver: bridge
+  mgmt:
+    driver: bridge
+  obs:
+    driver: bridge
+  control:
     driver: bridge
 
 volumes:
   ollama-data:
   chroma-data:
   redis-data:
+  ctf-solves-data:
+  telemetry-data:

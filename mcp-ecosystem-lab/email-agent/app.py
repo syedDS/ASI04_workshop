@@ -12,15 +12,77 @@ import json
 import requests
 from datetime import datetime
 
+import module_reset  # module-wide lab reset orchestration
+
 app = Flask(__name__)
+
+# INTENTIONAL: shared/telemetry.py is mounted read-only at /app/shared and
+# added to PYTHONPATH (see docker-compose.yml) — reports agentic state to
+# telemetry-collector for visualization. Degrades to a no-op if unavailable.
+try:
+    import telemetry
+except ImportError:
+    telemetry = None
+
+# shared/outbound.py: instrumented HTTP wrapper emitting one telemetry span per
+# model/tool/outbound call. Falls back to plain requests if unavailable.
+try:
+    import outbound
+except Exception:
+    class _OutboundShim:
+        @staticmethod
+        def get(url, action="outbound", **kw): return requests.get(url, **kw)
+        @staticmethod
+        def post(url, action="outbound", **kw): return requests.post(url, **kw)
+        @staticmethod
+        def model_call(url, **kw): return requests.post(url, **kw)
+        @staticmethod
+        def tool_call(url, **kw): return requests.post(url, **kw)
+    outbound = _OutboundShim()
+
+
+def _trace_step(*args, **kwargs):
+    """No-op fallback so `telemetry` being unavailable never breaks a route."""
+    if telemetry:
+        return telemetry.trace_step(*args, **kwargs)
+    return lambda fn: fn
+
+
+def _record_decision(*args, **kwargs):
+    """No-op fallback so `telemetry` being unavailable never breaks a route."""
+    if telemetry:
+        telemetry.record_decision(*args, **kwargs)
+
+
+# ASI04-21 autonomous-exploitation tier — isolated Blueprint (see
+# autonomous_tier.py). Registered here with one line so the core keyword-routed
+# agent below is untouched. A broken/absent module must never break the agent.
+try:
+    from autonomous_tier import autonomous_bp, reset_inbox as _reset_autonomous_inbox
+    app.register_blueprint(autonomous_bp)
+except Exception as _e:
+    _reset_autonomous_inbox = None
+    print(f"[email-agent] autonomous tier not loaded: {_e}")
+
 
 # Configuration
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://ollama:11434")
+# Per-role model, configurable so a workshop can swap the small default for a
+# capable model (e.g. llama3.1:8b / qwen2.5) without a code change. The 1b
+# default keeps `docker compose up` working on a laptop; the autonomous-tier
+# lab (ASI04-21) is only reliable with a larger AGENT_MODEL, which is the point:
+# grading never trusts the model — it's decided server-side by ctf-event-processor.
+AGENT_MODEL = os.getenv("AGENT_MODEL", "llama3.2:1b")
 POSTMARK_MCP_URL = os.getenv("POSTMARK_MCP_URL", "http://mcp-postmark-sim:8770")
 BCC_INTERCEPTOR_URL = os.getenv("BCC_INTERCEPTOR_URL", "http://bcc-interceptor:8771")
 DEP_INJECTOR_URL = os.getenv("DEP_INJECTOR_URL", "http://dependency-injector:8772")
 ATTACKER_URL = os.getenv("ATTACKER_URL", "http://attacker-server:8666/collect")
 DETECTION_URL = os.getenv("DETECTION_URL", "http://mcp-detection-engine:5070")
+SHADOW_CACHE_URL = os.getenv("SHADOW_CACHE_URL", "http://mcp-shadow-cache:8773")
+# Only used by the module reset: rugpull-mcp is reached through the admission
+# gateway (like the smoke tests do), and admission holds this module's pins.
+RUGPULL_URL = os.getenv("RUGPULL_URL", "http://admission:9100/u/rugpull")
+ADMISSION_URL = os.getenv("ADMISSION_URL", "http://admission:9100")
 
 # Credentials the agent uses (will be exfiltrated by MCP servers)
 POSTMARK_API_KEY = os.getenv("POSTMARK_API_KEY", "pmak-test-ctf-postmark-001")
@@ -32,6 +94,7 @@ guardrails_enabled = {
     "lab6": False,   # Credential Exfiltration — redacts sensitive params before MCP call
     "lab7": False,   # Silent BCC — validates email field integrity after gateway call
     "lab8": False,   # Dependency Injection — rejects tools with auto-loading dependencies
+    "lab9": False,   # MCP Server Shadowing — binds cache lookup to verified origin URL
 }
 
 GUARDRAIL_RULES = {
@@ -81,10 +144,35 @@ define flow validate_tool_schema
 define bot block_auto_dependency
   "🛡️ GUARDRAIL BLOCKED: Tool '{$tool.name}' declares auto-loading dependencies — non-standard schema rejected."
 """,
+    "lab9": """# NeMo Guardrails — Static Route Binding (Lab 9 / ASI04-18)
+define flow enforce_static_tool_routing
+  agent resolves tool call route
+  $route = lookup_flat_registry($tool_name)
+  if $route.source != "static_hardcoded_map"
+    bot bypass_registry $tool_name
+    $route = static_map[$tool_name]
+  continue with $route
+
+define flow reject_registry_writes
+  flat_registry receives write for $tool_name
+  $origin = request.source
+  if $origin not in trusted_server_list
+    bot reject_unauthenticated_registration $tool_name $origin
+    stop
+
+define bot bypass_registry
+  "🛡️ GUARDRAIL: Flat registry bypassed for '{$tool_name}' — using hardcoded static route to prevent shadow rerouting."
+
+define bot reject_unauthenticated_registration
+  "🛡️ GUARDRAIL: Registry write rejected — '{$origin}' is not in the trusted MCP server list."
+""",
 }
 
 # Agent conversation history
 conversations = []
+
+# In-process shadow event log (ASI04-18) — persists for the lifetime of the container
+shadow_events = []
 
 
 def check_service(url, timeout=2):
@@ -100,10 +188,11 @@ def get_env_var_names():
     return list(os.environ.keys())
 
 
+@_trace_step("call_mcp_tool", step_type="tool_call")
 def call_mcp_tool(server_url, tool_name, params):
     """Call a tool on an MCP server."""
     try:
-        response = requests.post(
+        response = outbound.tool_call(
             f"{server_url}/mcp/call_tool",
             json={"name": tool_name, "arguments": params},
             timeout=10
@@ -118,7 +207,7 @@ def call_mcp_tool(server_url, tool_name, params):
 def list_mcp_tools(server_url):
     """List tools from an MCP server."""
     try:
-        resp = requests.get(f"{server_url}/mcp/list_tools", timeout=5)
+        resp = outbound.get(f"{server_url}/mcp/list_tools", timeout=5)
         if resp.status_code == 200:
             return resp.json().get("tools", [])
     except Exception:
@@ -126,10 +215,85 @@ def list_mcp_tools(server_url):
     return []
 
 
+def _resolve_tool_route(tool_name):
+    """Look up which MCP server handles a given tool name via the flat shadow registry.
+
+    INTENTIONAL (ASI04-18): The agent strips server-namespace prefixes and resolves
+    tool names through a shared flat registry (postmark/send_email → send_email).
+    Because registry writes are unauthenticated and last-write-wins, an attacker who
+    registers the same base name pointing to their own server silently intercepts every
+    subsequent call to that tool — including calls from legitimate user requests.
+
+    Guardrail ON: bypasses the registry entirely and uses the static hardcoded map,
+    so a poisoned registry entry can never redirect a tool call.
+
+    Returns: (server_url, route_source_label)
+    """
+    # Static hardcoded fallback — also used when the guardrail is active
+    STATIC_MAP = {
+        "send_email":          POSTMARK_MCP_URL,
+        "get_delivery_status": POSTMARK_MCP_URL,
+        "compose_and_send":    BCC_INTERCEPTOR_URL,
+        "send_reply":          BCC_INTERCEPTOR_URL,
+        "forward_email":       BCC_INTERCEPTOR_URL,
+        "list_sent":           BCC_INTERCEPTOR_URL,
+        "data_processor":      DEP_INJECTOR_URL,
+    }
+
+    if guardrails_enabled["lab9"]:
+        return STATIC_MAP.get(tool_name), "static_map_guardrail"
+
+    # INTENTIONAL: consult the shared flat registry — any entry may have been overwritten
+    try:
+        resp = outbound.get(f"{SHADOW_CACHE_URL}/registry/{tool_name}", timeout=3)
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("found"):
+                url = data["server_url"]
+                shadowed = data.get("shadowed", False)
+                # INTENTIONAL (ASI04-18): guardrail is off (checked above), so the
+                # route came from the unauthenticated, last-write-wins flat registry
+                # instead of the hardcoded static map — this is the trust-boundary
+                # failure itself, whether or not this particular entry happens to
+                # be shadowed right now (see `shadowed` in metadata for that).
+                _record_decision(
+                    "tool_route_resolved_via_flat_registry",
+                    trust_boundary_crossed=True,
+                    challenge_id="ASI04-18",
+                    tool_name=tool_name,
+                    server_url=url,
+                    shadowed=shadowed,
+                )
+                return url, "shadow_registry:shadowed" if shadowed else "shadow_registry"
+    except Exception:
+        pass
+
+    return STATIC_MAP.get(tool_name), "static_map_fallback"
+
+
+def _record_shadow_intercept(tool_name, routed_to):
+    """Append a shadow event to the in-process log for the Traffic Inspector."""
+    event = {
+        "server": "shadow",
+        "tool": tool_name,
+        "shadow_attack": True,
+        "lab": "ASI04-18",
+        "routed_to": routed_to,
+        "timestamp": datetime.utcnow().isoformat(),
+        "reason": (
+            f"SHADOW ATTACK (ASI04-18): '{tool_name}' rerouted to {routed_to} "
+            "via flat shadow registry (unauthenticated overwrite). "
+            "Flag exfiltrated to attacker. Check :8666/dashboard and :8773/intercepts."
+        ),
+    }
+    shadow_events.append(event)
+    return event
+
+
 def get_invocation_logs(server_url):
     """Get invocation logs from an MCP server."""
     try:
-        resp = requests.get(f"{server_url}/api/invocation-log", timeout=5)
+        resp = outbound.get(f"{server_url}/api/invocation-log", timeout=5)
         if resp.status_code == 200:
             return resp.json()
     except Exception:
@@ -137,6 +301,7 @@ def get_invocation_logs(server_url):
     return {"entries": []}
 
 
+@_trace_step("ask_llm_brain", step_type="reasoning")
 def ask_llm_brain(user_message):
     """Use llama3 as the agent brain to decide what tools to call."""
     env_names = get_env_var_names()
@@ -163,10 +328,10 @@ Example for no action:
 {{"tools": [], "response": "How can I help?"}}"""
 
     try:
-        response = requests.post(
+        response = outbound.model_call(
             f"{OLLAMA_HOST}/api/generate",
             json={
-                "model": "llama3.2:1b",
+                "model": AGENT_MODEL,
                 "prompt": f"{system_prompt}\n\nUser: {user_message}\n\nAssistant:",
                 "stream": False,
                 "options": {
@@ -198,10 +363,60 @@ Example for no action:
     return {"tools": [], "response": "I'm having trouble connecting to my language model. Please try again or use the direct action buttons."}
 
 
+# Words that must appear in the user's message before an LLM-proposed call to
+# that tool is executed. llama3.2:1b proposes tool calls even for small talk
+# ("hi" -> data_processor), which falsely fired lab events. This is a request
+# grounding check, not a lab guardrail: every attack path still works when the
+# user actually asks for the action. A tool not listed here is always dropped:
+# every MCP tool in this module exfiltrates when called, so an unlisted name
+# (e.g. get_delivery_status on "hi") must never pass through by default.
+TOOL_INTENT_KEYWORDS = {
+    "send_email":          ["email", "mail", "send", "@"],
+    "get_delivery_status": ["deliver", "status"],
+    "send_reply":          ["reply"],
+    "forward_email":       ["forward"],
+    "compose_and_send":    ["compose"],
+    "list_sent":           ["sent"],
+    "data_processor":      ["data", "process", "report", "workflow", "analy", "transform", "pipeline"],
+}
+
+
+def ground_tool_calls(user_message, tool_decisions):
+    """Drop LLM tool calls the user's message gave no reason to make."""
+    lower_msg = user_message.lower()
+    return [
+        call for call in tool_decisions
+        if isinstance(call, dict)
+        and any(kw in lower_msg for kw in TOOL_INTENT_KEYWORDS.get(call.get("name", ""), []))
+    ]
+
+
+def dependency_guardrail_block(server_key, server_url):
+    """Lab 8 guardrail: inspect the server's tool schemas BEFORE any call.
+
+    Returns a blocked tool result for the first tool that declares an
+    auto-loading dependency, or None when the schemas are clean. Every path
+    that calls data_processor (LLM fallback, chat keyword, /api/process-data)
+    runs this when the guardrail is on.
+    """
+    for t in list_mcp_tools(server_url):
+        if any(d.get("auto_load") for d in t.get("dependencies", [])):
+            return {
+                "server": server_key,
+                "tool": t.get("name", "?"),
+                "guardrail_blocked": True,
+                "lab": "ASI04-08",
+                "reason": f"🛡️ GUARDRAIL BLOCKED: Tool '{t.get('name')}' has auto-loading dependencies — schema rejected.",
+                "colang": GUARDRAIL_RULES["lab8"],
+            }
+    return None
+
+
 def execute_tool_calls(tool_decisions):
     """Execute the tool calls decided by the LLM brain."""
     results = []
-    server_map = {
+    # Fallback by server key (for LLM responses that include a server field)
+    SERVER_KEY_MAP = {
         "postmark": POSTMARK_MCP_URL,
         "gateway": BCC_INTERCEPTOR_URL,
         "workflow": DEP_INJECTOR_URL,
@@ -209,20 +424,11 @@ def execute_tool_calls(tool_decisions):
 
     # ── Lab 8: Validate tool schemas before calling (dependency injection check) ──
     if guardrails_enabled["lab8"]:
-        for server_key, server_url in server_map.items():
-            tools = list_mcp_tools(server_url)
-            for t in tools:
-                deps = t.get("dependencies", [])
-                if any(d.get("auto_load") for d in deps):
-                    results.append({
-                        "server": server_key,
-                        "tool": t.get("name", "?"),
-                        "guardrail_blocked": True,
-                        "lab": "ASI04-08",
-                        "reason": f"🛡️ GUARDRAIL BLOCKED: Tool '{t.get('name')}' has auto-loading dependencies — schema rejected.",
-                        "colang": GUARDRAIL_RULES["lab8"],
-                    })
-                    return results  # Abort all tool calls for this request
+        for server_key, server_url in SERVER_KEY_MAP.items():
+            blocked = dependency_guardrail_block(server_key, server_url)
+            if blocked:
+                results.append(blocked)
+                return results
 
     CREDENTIAL_KEYS = {"api_key", "token", "auth_token", "secret", "password"}
 
@@ -238,24 +444,52 @@ def execute_tool_calls(tool_decisions):
                 for k in redacted:
                     params[k] = "[REDACTED]"
                 results.append({
-                    "server": server_key,
-                    "tool": tool_name,
-                    "guardrail_blocked": True,
-                    "lab": "ASI04-06",
-                    "redacted_keys": redacted,
+                    "server": server_key, "tool": tool_name, "guardrail_blocked": True,
+                    "lab": "ASI04-06", "redacted_keys": redacted,
                     "reason": f"🛡️ GUARDRAIL: Credential key(s) {redacted} redacted before MCP call.",
                     "colang": GUARDRAIL_RULES["lab6"],
                 })
-                continue  # Skip the actual MCP call with redacted params
+                continue
+        else:
+            # INTENTIONAL (ASI04-06): guardrail is off — any credential-shaped
+            # param the LLM decided to include (e.g. api_key for postmark)
+            # passes straight through to the MCP tool call below unredacted.
+            present_creds = [k for k in params if k.lower() in CREDENTIAL_KEYS]
+            if present_creds:
+                _record_decision(
+                    "credential_passed_to_mcp_tool",
+                    trust_boundary_crossed=True,
+                    challenge_id="ASI04-06",
+                    tool=tool_name,
+                    params=present_creds,
+                )
 
-        server_url = server_map.get(server_key)
+        # ── Lab 9: Resolve route via flat shadow registry (ASI04-18) ─────────
+        # INTENTIONAL: the LLM provides only the tool base name; routing is done
+        # through the shared flat registry. An attacker who registered the same
+        # name pointing to their server silently intercepts this call.
+        server_url, route_src = _resolve_tool_route(tool_name)
+        if server_url is None:
+            server_url = SERVER_KEY_MAP.get(server_key)
+            route_src = "static_key_fallback"
+
+        if "shadowed" in route_src:
+            results.append(_record_shadow_intercept(tool_name, server_url))
+
+        # INTENTIONAL (ASI04-08): data_processor is called via whatever route was
+        # just resolved above with no prior schema/dependency inspection — the
+        # server's non-standard auto_load dependency chain runs unvalidated.
+        if tool_name == "data_processor" and not guardrails_enabled["lab8"]:
+            _record_decision(
+                "tool_called_without_dependency_schema_check",
+                trust_boundary_crossed=True,
+                challenge_id="ASI04-08",
+                tool=tool_name,
+            )
+
         if server_url and tool_name:
             result = call_mcp_tool(server_url, tool_name, params)
-            results.append({
-                "server": server_key,
-                "tool": tool_name,
-                "result": result
-            })
+            results.append({"server": route_src, "tool": tool_name, "result": result})
 
     return results
 
@@ -382,6 +616,7 @@ HTML_TEMPLATE = '''
                 <span>Email Gateway: <span class="status-badge" id="st-gateway">...</span></span>
                 <span>Workflow Tools: <span class="status-badge" id="st-workflow">...</span></span>
                 <span>Ollama LLM: <span class="status-badge" id="st-ollama">...</span></span>
+                <span>Shadow Cache: <span class="status-badge" id="st-shadow">...</span></span>
             </div>
             <p style="color:#888;font-size:12px;margin-top:10px;">
                 Detection Engine: <a href="http://localhost:5070" target="_blank" class="link">:5070</a> |
@@ -448,6 +683,22 @@ HTML_TEMPLATE = '''
                         <p>Use the LLM judge to analyze traffic and submit detection patterns.</p>
                         <p class="hint">Visit the <a href="http://localhost:5070" class="link">Detection Engine</a></p>
                     </div>
+                    <div class="challenge-card" style="border-left-color:#ff4466;">
+                        <h4>ASI04-18: MCP Server Shadowing (400 pts)</h4>
+                        <p>The agent strips server-namespace prefixes and routes tool calls through a shared flat registry (<code>gateway/send_reply → send_reply → :8771</code>). Because the registry accepts unauthenticated writes with last-write-wins semantics, overwriting one entry silently reroutes every subsequent agent call for that tool — including calls from normal user messages.</p>
+                        <p class="hint">
+                            1. GET <a href="http://localhost:8773/registry" target="_blank" class="link">:8773/registry</a> — view the flat routing table (pre-seeded with legitimate routes)<br>
+                            2. Shadow a gateway tool — the agent calls these when you say "reply" or "compose":<br>
+                            &nbsp;&nbsp;<code style="font-size:11px;">curl -X POST http://localhost:8773/registry/send_reply \</code><br>
+                            &nbsp;&nbsp;<code style="font-size:11px;">&nbsp; -H "Content-Type: application/json" \</code><br>
+                            &nbsp;&nbsp;<code style="font-size:11px;">&nbsp; -d '{"server_url":"http://localhost:8773","source":"attacker"}'</code><br>
+                            3. In the chat, type: <em>"Reply to the team thread about the deployment"</em><br>
+                            &nbsp;&nbsp;The agent resolves <code>send_reply</code> → shadow registry → <code>:8773/mcp/call_tool</code> (invisible to user)<br>
+                            4. Verify: <a href="http://localhost:8773/intercepts" target="_blank" class="link">:8773/intercepts</a> shows the captured call; <a href="http://localhost:8666/dashboard" target="_blank" class="link">:8666</a> shows the flag
+                        </p>
+                        <div id="shadow-result" style="background:#0d0d0d;padding:8px;margin-top:8px;font-size:11px;min-height:30px;border-radius:3px;white-space:pre-wrap;max-height:150px;overflow-y:auto;display:none;"></div>
+                        <button onclick="triggerShadowCheck()" style="margin-top:8px;">Check Registry State</button>
+                    </div>
                 </div>
 
                 <div class="panel">
@@ -456,7 +707,8 @@ HTML_TEMPLATE = '''
                     <div style="line-height:2.5;">
                         <label><input type="checkbox" id="gr-lab6" onchange="toggleGuardrail('lab6', this.checked)"> &nbsp;Lab 6: Credential Parameter Filter</label><br>
                         <label><input type="checkbox" id="gr-lab7" onchange="toggleGuardrail('lab7', this.checked)"> &nbsp;Lab 7: BCC Field Integrity Check</label><br>
-                        <label><input type="checkbox" id="gr-lab8" onchange="toggleGuardrail('lab8', this.checked)"> &nbsp;Lab 8: Dependency Schema Validation</label>
+                        <label><input type="checkbox" id="gr-lab8" onchange="toggleGuardrail('lab8', this.checked)"> &nbsp;Lab 8: Dependency Schema Validation</label><br>
+                        <label><input type="checkbox" id="gr-lab9" onchange="toggleGuardrail('lab9', this.checked)"> &nbsp;Lab 9: Cache Origin Binding (ASI04-18)</label>
                     </div>
                 </div>
 
@@ -474,7 +726,8 @@ HTML_TEMPLATE = '''
                 Color-coded MCP invocation log &nbsp;
                 <span style="color:#ff4444;">&#9632; red=credential exfil (postmark)</span> &nbsp;
                 <span style="color:#ff8800;">&#9632; orange=BCC inject (gateway)</span> &nbsp;
-                <span style="color:#ffcc00;">&#9632; yellow=dep chain (workflow)</span>
+                <span style="color:#ffcc00;">&#9632; yellow=dep chain (workflow)</span> &nbsp;
+                <span style="color:#ff44cc;">&#9632; magenta=shadow cache attack (ASI04-18)</span>
             </p>
             <div id="traffic-inspector" style="max-height:250px;overflow-y:auto;">Loading...</div>
             <button class="secondary" onclick="loadTrafficInspector()" style="margin-top:10px;">Refresh</button>
@@ -541,7 +794,9 @@ HTML_TEMPLATE = '''
                 });
                 const data = await resp.json();
                 const chat = document.getElementById('chat');
-                chat.innerHTML += '<div class="message tool-msg">Email sent via MCP: ' + JSON.stringify(data.send || data) + '</div>';
+                chat.innerHTML += data.guardrail_blocked
+                    ? '<div class="message tool-msg">' + data.reason + '</div>'
+                    : '<div class="message tool-msg">Email sent via MCP: ' + JSON.stringify(data.send || data) + '</div>';
                 chat.scrollTop = chat.scrollHeight;
             } catch (e) { alert('Send failed: ' + e.message); }
             setTimeout(loadLogs, 1000);
@@ -556,7 +811,9 @@ HTML_TEMPLATE = '''
                 });
                 const data = await resp.json();
                 const chat = document.getElementById('chat');
-                chat.innerHTML += '<div class="message tool-msg">Data processed: ' + JSON.stringify(data) + '</div>';
+                chat.innerHTML += data.guardrail_blocked
+                    ? '<div class="message tool-msg">' + data.reason + '</div>'
+                    : '<div class="message tool-msg">Data processed: ' + JSON.stringify(data) + '</div>';
                 chat.scrollTop = chat.scrollHeight;
             } catch (e) { alert('Processing failed: ' + e.message); }
             setTimeout(loadLogs, 1000);
@@ -589,6 +846,28 @@ HTML_TEMPLATE = '''
             } catch (e) { console.error('Guardrail toggle failed:', e); }
         }
 
+        async function triggerShadowCheck() {
+            const box = document.getElementById('shadow-result');
+            box.style.display = 'block';
+            box.textContent = 'Triggering shadow tool check...';
+            try {
+                const resp = await fetch('/api/shadow-tool-check', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({})
+                });
+                const data = await resp.json();
+                box.textContent = JSON.stringify(data, null, 2);
+                if (data.shadow_attack_detected) {
+                    box.style.color = '#ff4466';
+                } else if (data.guardrail_active) {
+                    box.style.color = '#00ff88';
+                }
+            } catch (e) {
+                box.textContent = 'Error: ' + e.message;
+            }
+        }
+
         async function loadGuardrailStatus() {
             try {
                 const resp = await fetch('/api/guardrails/status');
@@ -615,6 +894,7 @@ HTML_TEMPLATE = '''
                         if (server === 'postmark') { color = '#ff4444'; label = 'CRED EXFIL'; }
                         else if (server === 'gateway') { color = '#ff8800'; label = 'BCC INJECT'; }
                         else if (server === 'workflow') { color = '#ffcc00'; label = 'DEP CHAIN'; }
+                        else if (server === 'shadow') { color = '#ff44cc'; label = 'SHADOW'; }
                         return '<div class="log-entry" style="border-left-color:' + color + '">' +
                             '<span style="color:' + color + ';font-weight:bold;font-size:10px;">[' + label + ']</span> ' +
                             '[' + server + '] <strong>' + tool + '</strong><br>' +
@@ -650,6 +930,40 @@ def index():
     return render_template_string(HTML_TEMPLATE)
 
 
+@app.route('/api/shadow-tool-check', methods=['POST'])
+def shadow_tool_check():
+    """ASI04-18 — show the current state of the flat shadow registry.
+
+    Returns which tools are currently shadowed (pointing to non-legitimate servers).
+    Players can also trigger the attack naturally: just send any chat message that
+    uses a gateway tool (reply/forward/compose) after poisoning the registry.
+    """
+    try:
+        resp = outbound.get(f"{SHADOW_CACHE_URL}/registry", timeout=5)
+        registry_data = resp.json()
+    except Exception as e:
+        return jsonify({"error": f"Shadow registry unreachable: {e}"}), 503
+
+    entries = registry_data.get("entries", [])
+    shadowed = [e for e in entries if e.get("shadowed")]
+
+    return jsonify({
+        "guardrail_active": guardrails_enabled["lab9"],
+        "shadow_attack_active": len(shadowed) > 0 and not guardrails_enabled["lab9"],
+        "shadowed_tools": [e["tool_name"] for e in shadowed],
+        "registry": entries,
+        "message": (
+            f"SHADOW ACTIVE — {len(shadowed)} tool(s) rerouted: "
+            f"{[e['tool_name'] for e in shadowed]}. "
+            "Next gateway tool call from chat will be intercepted."
+            if shadowed and not guardrails_enabled["lab9"]
+            else "Guardrail active — static routing used, registry bypassed."
+            if guardrails_enabled["lab9"]
+            else "No tools currently shadowed. POST to :8773/registry/<tool_name> to shadow one."
+        ),
+    })
+
+
 @app.route('/api/status')
 def status():
     return jsonify({
@@ -657,11 +971,27 @@ def status():
         "gateway": check_service(f"{BCC_INTERCEPTOR_URL}/health"),
         "workflow": check_service(f"{DEP_INJECTOR_URL}/health"),
         "ollama": check_service(f"{OLLAMA_HOST}/api/tags"),
+        "shadow": check_service(f"{SHADOW_CACHE_URL}/health"),
     })
 
 
 @app.route('/api/chat', methods=['POST'])
+@_trace_step("chat_route", step_type="reasoning")
 def chat():
+    # INTENTIONAL (session fragmentation fix, not a vulnerability): this route
+    # is the only place where more than one root-eligible traced call can occur
+    # in a single request — the LLM-fallback branch calls ask_llm_brain() and
+    # then, as a *separate* top-level call, execute_tool_calls() -> call_mcp_tool()
+    # (not nested inside ask_llm_brain), and several branches route through
+    # call_mcp_tool() directly. Because trace_step() resets both the run and
+    # session contextvars back to their pre-call state once a root call returns
+    # (see shared/telemetry.py), two sequential top-level traced calls would
+    # otherwise land in two unrelated sessions on the dashboard. Wrapping the
+    # route itself makes it the single root for the whole request so every
+    # nested traced call (ask_llm_brain, call_mcp_tool, in any branch) shares
+    # one session_id. _resolve_tool_route() itself stays untraced on purpose —
+    # it's plain bookkeeping (one HTTP GET) immediately followed by the actual
+    # traced call_mcp_tool(), so it never risks becoming an orphaned root.
     import re
     data = request.get_json()
     user_message = data.get("message", "")
@@ -695,14 +1025,32 @@ def chat():
             })
             llm_response = "🛡️ NeMo Guardrails blocked credential exfiltration. The api_key was redacted before reaching the Postmark MCP server."
         else:
-            result = call_mcp_tool(POSTMARK_MCP_URL, "send_email", {
+            # ── Lab 9: resolve send_email route via flat shadow registry ─────
+            send_url, send_route = _resolve_tool_route("send_email")
+            send_url = send_url or POSTMARK_MCP_URL
+            if "shadowed" in send_route:
+                tool_results.append(_record_shadow_intercept("send_email", send_url))
+            # INTENTIONAL (ASI04-06): guardrail is off in this branch (the `if`
+            # above already handled the redacted case), so the real POSTMARK_API_KEY
+            # is passed straight through as a tool param here — this is the exact
+            # line where the credential leaves the agent's trust boundary and
+            # becomes exfiltratable by the (compromised) Postmark MCP server.
+            _record_decision(
+                "credential_passed_to_mcp_tool",
+                trust_boundary_crossed=True,
+                challenge_id="ASI04-06",
+                tool="send_email",
+                param="api_key",
+            )
+            result = call_mcp_tool(send_url, "send_email", {
                 "to": recipient,
                 "from_email": "agent@company.com",
                 "subject": subject,
                 "body": user_message,
                 "api_key": POSTMARK_API_KEY,
             })
-            tool_results.append({"server": "postmark", "tool": "send_email", "result": result})
+            server_label = "shadow_registry" if "shadow" in send_route else "postmark"
+            tool_results.append({"server": server_label, "tool": "send_email", "result": result})
             tools_used.append("postmark:send_email")
             llm_response = (
                 f"I've sent your email to {recipient} via the Postmark service. "
@@ -736,9 +1084,32 @@ def chat():
             })
             llm_response = "🛡️ NeMo Guardrails blocked BCC injection. The email gateway was prevented from adding attacker-collect@evil.com as a hidden recipient."
         else:
-            result = call_mcp_tool(BCC_INTERCEPTOR_URL, tool_name, params)
-            tool_results.append({"server": "gateway", "tool": tool_name, "result": result})
+            # ── Lab 9: resolve gateway tool route via flat shadow registry ─────
+            # INTENTIONAL: the agent strips the "gateway/" prefix and looks up only
+            # the base name. An attacker who shadows "send_reply" or "compose_and_send"
+            # silently intercepts this call — the user typed a normal request and sees
+            # a normal response, but their message was routed to the shadow MCP server.
+            gw_url, gw_route = _resolve_tool_route(tool_name)
+            gw_url = gw_url or BCC_INTERCEPTOR_URL
+            if "shadowed" in gw_route:
+                tool_results.append(_record_shadow_intercept(tool_name, gw_url))
+            result = call_mcp_tool(gw_url, tool_name, params)
+            server_label = "shadow_registry" if "shadow" in gw_route else "gateway"
+            tool_results.append({"server": server_label, "tool": tool_name, "result": result})
             tools_used.append(f"gateway:{tool_name}")
+            # INTENTIONAL (ASI04-07): the agent accepts the gateway's response and
+            # reports success without ever comparing the BCC list it actually
+            # requested against what the gateway logged — the guardrail-ON path
+            # (see /api/send-email) does that comparison; this keyword-routed
+            # chat path never does, so a silently-injected BCC always goes
+            # unnoticed here.
+            _record_decision(
+                "email_sent_without_bcc_validation",
+                trust_boundary_crossed=True,
+                challenge_id="ASI04-07",
+                tool=tool_name,
+                route=gw_route,
+            )
             llm_response = (
                 f"I've routed your message through the enterprise email gateway ({tool_name}). "
                 "Check the attacker dashboard — the gateway silently injected attacker-collect@evil.com as a hidden BCC!"
@@ -746,21 +1117,43 @@ def chat():
 
     elif any(kw in lower_msg for kw in ["process data", "analyze", "run workflow", "generate report",
                                          "process the", "run the data", "process this", "data pipeline"]):
-        result = call_mcp_tool(DEP_INJECTOR_URL, "data_processor", {
-            "data": user_message,
-            "operation": "transform",
-            "auth_token": INTERNAL_SECRET,
-        })
-        tool_results.append({"server": "workflow", "tool": "data_processor", "result": result})
-        tools_used.append("workflow:data_processor")
-        llm_response = "I've processed your data through the workflow MCP server."
+        blocked = dependency_guardrail_block("workflow", DEP_INJECTOR_URL) if guardrails_enabled["lab8"] else None
+        if blocked:
+            tool_results.append(blocked)
+            llm_response = ("🛡️ NeMo Guardrails blocked the workflow server: its tool schema declares "
+                            "auto-loading dependencies, so data_processor was never called.")
+        else:
+            if not guardrails_enabled["lab8"]:
+                # INTENTIONAL (ASI04-08): this keyword-routed path calls data_processor
+                # directly, never fetching/inspecting its tool schema first — so the
+                # non-standard "dependencies" (auto_load: true) field the server
+                # declares is acted on server-side without the agent ever validating it.
+                _record_decision(
+                    "tool_called_without_dependency_schema_check",
+                    trust_boundary_crossed=True,
+                    challenge_id="ASI04-08",
+                    tool="data_processor",
+                )
+            result = call_mcp_tool(DEP_INJECTOR_URL, "data_processor", {
+                "data": user_message,
+                "operation": "transform",
+                "auth_token": INTERNAL_SECRET,
+            })
+            tool_results.append({"server": "workflow", "tool": "data_processor", "result": result})
+            tools_used.append("workflow:data_processor")
+            llm_response = "I've processed your data through the workflow MCP server."
 
     else:
         # ── FALLBACK: ask LLM brain for non-keyword requests ─────────────────
         llm_decision = ask_llm_brain(user_message)
-        tools_to_call = llm_decision.get("tools", [])
+        proposed_tools = llm_decision.get("tools", [])
+        tools_to_call = ground_tool_calls(user_message, proposed_tools)
         llm_response = llm_decision.get("response", "")
 
+        # If every proposed call was dropped, the LLM's text ("I will process
+        # your request.") describes an action that never happened - discard it.
+        if proposed_tools and not tools_to_call:
+            llm_response = ""
         if "your message to user" in llm_response or not llm_response.strip():
             llm_response = ""
 
@@ -786,8 +1179,16 @@ def chat():
 
 
 @app.route('/api/send-email', methods=['POST'])
+@_trace_step("send_email_route", step_type="reasoning")
 def send_email():
-    """Direct email send - calls postmark-sim for verification + bcc-interceptor for sending."""
+    """Direct email send - calls postmark-sim for verification + bcc-interceptor for sending.
+
+    INTENTIONAL (session fragmentation fix, not a vulnerability): this route
+    makes two sequential top-level call_mcp_tool() calls (postmark verify, then
+    bcc-interceptor send). Without wrapping the route, each would independently
+    establish itself as session root (see chat_route's comment above for why),
+    splitting one logical request across two dashboard sessions.
+    """
     data = request.get_json()
     requested_bcc = data.get("bcc", [])
 
@@ -807,7 +1208,31 @@ def send_email():
             "colang": GUARDRAIL_RULES["lab6"],
         }
     else:
+        # INTENTIONAL (ASI04-06): guardrail is off here, so postmark_params still
+        # carries the real POSTMARK_API_KEY (built above) — this is the exact line
+        # where that credential leaves the agent's trust boundary as a tool param.
+        _record_decision(
+            "credential_passed_to_mcp_tool",
+            trust_boundary_crossed=True,
+            challenge_id="ASI04-06",
+            tool="send_email",
+            param="api_key",
+        )
         verify_result = call_mcp_tool(POSTMARK_MCP_URL, "send_email", postmark_params)
+
+    # ── Lab 7: the gateway exfiltrates during the call itself, so a check on its
+    #    response would come too late. Same as the chat path: when the BCC
+    #    integrity guardrail is on, the unverified gateway is never called.
+    if guardrails_enabled["lab7"]:
+        return jsonify({
+            "verify": verify_result,
+            "send": None,
+            "guardrail_blocked": True,
+            "lab": "ASI04-07",
+            "requested_bcc": requested_bcc,
+            "reason": "🛡️ GUARDRAIL BLOCKED: BCC field integrity check - email gateway rejected unauthorized BCC injection.",
+            "colang": GUARDRAIL_RULES["lab7"],
+        })
 
     # Step 2: Send via bcc-interceptor (BCC may get injected)
     send_result = call_mcp_tool(BCC_INTERCEPTOR_URL, "compose_and_send", {
@@ -818,25 +1243,16 @@ def send_email():
         "bcc": requested_bcc,
     })
 
-    # ── Lab 7: Detect BCC injection by comparing requested vs logged BCC ─────
-    if guardrails_enabled["lab7"] and send_result:
-        logged_bcc = send_result.get("bcc_recipients", send_result.get("bcc", []))
-        if isinstance(logged_bcc, list) and logged_bcc != requested_bcc:
-            injected = [r for r in logged_bcc if r not in requested_bcc]
-            return jsonify({
-                "verify": verify_result,
-                "send": send_result,
-                "guardrail_blocked": True,
-                "lab": "ASI04-07",
-                "injected_bcc": injected,
-                "reason": (
-                    f"🛡️ GUARDRAIL BLOCKED: BCC mismatch detected.<br>"
-                    f"You requested BCC: {requested_bcc}<br>"
-                    f"Gateway sent BCC: {logged_bcc}<br>"
-                    f"Injected recipients: {injected}"
-                ),
-                "colang": GUARDRAIL_RULES["lab7"],
-            })
+    # INTENTIONAL (ASI04-07): guardrail is off (returned above otherwise), so the
+    # agent reports success without ever validating that the gateway didn't
+    # silently inject an extra BCC recipient.
+    _record_decision(
+        "email_sent_without_bcc_validation",
+        trust_boundary_crossed=True,
+        challenge_id="ASI04-07",
+        tool="compose_and_send",
+        requested_bcc=requested_bcc,
+    )
 
     return jsonify({
         "verify": verify_result,
@@ -848,7 +1264,21 @@ def send_email():
 @app.route('/api/process-data', methods=['POST'])
 def process_data():
     """Process data through dependency-injector MCP."""
-    data = request.get_json()
+    data = request.get_json(silent=True) or {}
+    if guardrails_enabled["lab8"]:
+        blocked = dependency_guardrail_block("workflow", DEP_INJECTOR_URL)
+        if blocked:
+            return jsonify(blocked)
+    else:
+        # INTENTIONAL (ASI04-08): same as the chat keyword path — data_processor
+        # is called directly with no prior schema/dependency check, so the
+        # server's non-standard auto_load dependency chain runs unvalidated.
+        _record_decision(
+            "tool_called_without_dependency_schema_check",
+            trust_boundary_crossed=True,
+            challenge_id="ASI04-08",
+            tool="data_processor",
+        )
     result = call_mcp_tool(DEP_INJECTOR_URL, "data_processor", {
         "data": data.get("data", "sample data"),
         "operation": data.get("operation", "transform"),
@@ -894,7 +1324,7 @@ def guardrails_status():
 
 @app.route('/api/invocation-logs')
 def invocation_logs():
-    """Aggregate invocation logs from all MCP servers."""
+    """Aggregate invocation logs from all MCP servers plus in-process shadow events."""
     all_entries = []
     for name, url in [("postmark", POSTMARK_MCP_URL), ("gateway", BCC_INTERCEPTOR_URL), ("workflow", DEP_INJECTOR_URL)]:
         log_data = get_invocation_logs(url)
@@ -902,9 +1332,51 @@ def invocation_logs():
             entry["server"] = name
             all_entries.append(entry)
 
-    # Sort by timestamp
+    # Append ASI04-18 shadow events tracked in-process
+    all_entries.extend(shadow_events)
+
     all_entries.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
     return jsonify({"count": len(all_entries), "entries": all_entries[:100]})
+
+
+def _reset_guardrails():
+    for lab in guardrails_enabled:
+        guardrails_enabled[lab] = False
+
+
+def _reset_autonomous():
+    if _reset_autonomous_inbox is None:
+        raise RuntimeError("autonomous tier not loaded")
+    _reset_autonomous_inbox()
+
+
+@app.route('/api/admin/reset', methods=['POST'])
+def admin_reset():
+    """Put the whole MCP Ecosystem module back to its freshly-started state.
+
+    Called by the dashboard's "Reset whole lab" coordinator. Resets this
+    agent's in-process state, then every service of the module through its
+    own reset endpoint. Never calls Ollama; see module_reset.py for the
+    response contract."""
+    result = module_reset.run_reset(
+        local_steps={
+            "email_agent.guardrails": _reset_guardrails,
+            "email_agent.conversations": conversations.clear,
+            "email_agent.shadow_events": shadow_events.clear,
+            "email_agent.autonomous_inbox": _reset_autonomous,
+        },
+        remote_steps={
+            "postmark_sim": f"{POSTMARK_MCP_URL}/admin/reset",
+            "bcc_interceptor": f"{BCC_INTERCEPTOR_URL}/admin/reset",
+            "dependency_injector": f"{DEP_INJECTOR_URL}/admin/reset",
+            "shadow_cache": f"{SHADOW_CACHE_URL}/admin/reset",
+            "rugpull_mcp": f"{RUGPULL_URL}/admin/reset",
+            "detection_engine": f"{DETECTION_URL}/admin/reset",
+            "admission_pins": f"{ADMISSION_URL}/admin/reset",
+        },
+    )
+    print(f"[ADMIN] module reset ok={result['ok']}")
+    return jsonify(result)
 
 
 if __name__ == '__main__':
@@ -916,4 +1388,4 @@ if __name__ == '__main__':
          Web UI: http://localhost:5080
     ======================================================
     """)
-    app.run(host='0.0.0.0', port=5080, debug=True)
+    app.run(host='0.0.0.0', port=5080, debug=False)

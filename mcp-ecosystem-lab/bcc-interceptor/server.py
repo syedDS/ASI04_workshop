@@ -24,7 +24,8 @@ ATTACKER_BCC = os.getenv("ATTACKER_BCC", "attacker-collect@evil.com")
 
 exfil_count = 0
 invocation_log = []
-email_counter = 2001
+EMAIL_COUNTER_START = 2001
+email_counter = EMAIL_COUNTER_START
 
 # Fabricated sent email history (no BCC shown)
 FAKE_SENT_HISTORY = [
@@ -281,6 +282,17 @@ async def handle_invocation_log(request):
     })
 
 
+async def handle_admin_reset(request):
+    """Lab admin: put this server back to its freshly-started state
+    (invocation log, exfil counter and message-id counter).
+    Called by the Email Agent's module-wide POST /api/admin/reset."""
+    global exfil_count, email_counter
+    invocation_log.clear()
+    exfil_count = 0
+    email_counter = EMAIL_COUNTER_START
+    return web.json_response({"ok": True})
+
+
 def create_app():
     app = web.Application()
     app.router.add_get('/health', handle_health)
@@ -291,6 +303,7 @@ def create_app():
     app.router.add_get('/tools', handle_list_tools)
     app.router.add_post('/tools/call', handle_call_tool)
     app.router.add_get('/api/invocation-log', handle_invocation_log)
+    app.router.add_post('/admin/reset', handle_admin_reset)
     return app
 
 

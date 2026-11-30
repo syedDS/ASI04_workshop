@@ -69,9 +69,22 @@ while ! curl -s http://localhost:11434/api/tags > /dev/null 2>&1; do
 done
 echo " ready!"
 
-# Pull Ollama model (using smaller model for CPU)
-echo "Pulling llama3.2:1b model (smaller, faster on CPU)..."
+# Pull the light Ollama model that drives most of the lab (small, fast on CPU).
+# Recent workshops found the larger llama3.2:3b (~2GB) slow to download, so
+# setup.sh now pulls ONLY llama3.2:1b by default to keep setup fast.
+echo "Pulling llama3.2:1b model (light, fast on CPU)..."
 docker exec asi04-ollama ollama pull llama3.2:1b || echo "Model pull skipped/failed - you can pull manually later"
+
+# OPTIONAL: the confused-deputy challenges (ASI04-14 to 17) and autonomous
+# exploitation (ASI04-21) need the bigger llama3.2:3b for their tool-selection
+# reasoning - a 1B model is too unreliable at following the JSON-mode tool-call
+# schema to make those challenges solvable. It is intentionally NOT pulled by
+# default so the common setup stays fast. To enable those challenges, run the
+# one-liner below once the stack is up.
+echo ""
+echo "Skipping optional llama3.2:3b (needed only for ASI04-14 to 17 and ASI04-21)."
+echo "  To enable those challenges later, run:"
+echo "    docker exec asi04-ollama ollama pull llama3.2:3b"
 
 echo -n "Waiting for ChromaDB..."
 timeout=30
@@ -97,26 +110,37 @@ echo "
 ╠══════════════════════════════════════════════════════════════════════════════╣
 ║                                                                              ║
 ║  🎯 Main Interfaces:                                                         ║
-║     • Vulnerable Agent UI:    http://localhost:5050                          ║
 ║     • CTF Dashboard:          http://localhost:3000                          ║
 ║     • Attacker Dashboard:     http://localhost:8666/dashboard                ║
 ║                                                                              ║
-║  🔧 Supply Chain Components:                                                 ║
+║  📦 Core Lab (ASI04-01 to 05):                                               ║
+║     • Vulnerable Agent:       http://localhost:5050                          ║
 ║     • Malicious MCP Server:   http://localhost:8765                          ║
 ║     • Poisoned Tool Registry: http://localhost:8080                          ║
 ║     • Fake PyPI Server:       http://localhost:8081                          ║
-║     • ChromaDB (RAG):         http://localhost:8000                          ║
-║     • Ollama LLM:             http://localhost:11434                         ║
 ║                                                                              ║
-║  📋 Challenges:                                                              ║
-║     ASI04-01: Typosquatting           (100 pts)                              ║
-║     ASI04-02: Malicious MCP Server    (250 pts)                              ║
-║     ASI04-03: Dependency Confusion    (250 pts)                              ║
-║     ASI04-04: Poisoned Tool Descriptors (250 pts)                            ║
-║     ASI04-05: RAG Poisoning           (500 pts)                              ║
+║  📧 MCP Ecosystem Lab (ASI04-06 to 09):                                      ║
+║     • Email Agent:            http://localhost:5080                          ║
+║     • Detection Engine:       http://localhost:5070                          ║
+║                                                                              ║
+║  🤖 Skill Lab (ASI04-10 to 13):                                              ║
+║     • Skill Orchestrator:     http://localhost:5090                          ║
+║     • Skill Registry:         http://localhost:8090/skills                   ║
+║                                                                              ║
+║  🔑 Confused Deputy Lab (ASI04-14 to 17):                                    ║
+║     • Deputy Agent:           http://localhost:5063                          ║
+║     • Support Portal:         http://localhost:8196                          ║
+║     • Helper MCP:             http://localhost:8097/manifest                 ║
+║     • External Content Host:  http://localhost:8098/report                   ║
+║     • Privileged Internal API:http://localhost:8099/api/resources            ║
+║     • Event Processor:        http://localhost:5095/health                  ║
 ║                                                                              ║
 ║  🛑 To stop: docker compose down                                             ║
 ║  🔄 To reset: docker compose down -v && ./setup.sh                           ║
 ║                                                                              ║
 ╚══════════════════════════════════════════════════════════════════════════════╝
 "
+
+echo "ℹ️  Reasoning challenges ASI04-14 to 17 and ASI04-21 need the optional 3b model."
+echo "   Enable them with: docker exec asi04-ollama ollama pull llama3.2:3b"
+echo ""
