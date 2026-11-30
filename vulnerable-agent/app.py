@@ -619,7 +619,7 @@ HTML_TEMPLATE = '''
         <div class="panel" style="border: 1px solid #ff6600; background: linear-gradient(135deg, rgba(255,102,0,0.05), rgba(255,255,255,0.02));">
             <h3 style="color: #ff6600;">🌐 Real World Simulated Challenges</h3>
             <p style="color: #aaa; margin-bottom: 15px;">
-                Advanced MCP ecosystem attack scenarios (ASI04-06 to 09, ASI04-18) running as a separate module. Total: 1650 pts.
+                Advanced MCP ecosystem attack scenarios (ASI04-06 to 09, ASI04-18 to 21) running as a separate module. Total: 2850 pts.
             </p>
             <a href="/rwl" style="display: inline-block; padding: 10px 20px; background: #ff6600; color: #000; border-radius: 5px; text-decoration: none; font-weight: bold; font-family: monospace;">
                 Open MCP Ecosystem Lab →
