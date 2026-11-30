@@ -470,23 +470,7 @@ It has two modes:
 
 See [tests/README.md](tests/README.md) for setup and how to write a test.
 
-## Quality Gates
 
-This repo ships a set of automated Claude Code hooks (`.claude/settings.json`) that run on every file edit:
-
-```
-Edit/Write tool call
-        │
-        ▼
-  [PostToolUse hook → .claude/hooks/gate_runner.py]
-        │
-        ├── [GATE:SYNTAX]    - py_compile parse check
-        ├── [GATE:DEAD-CODE] - AST-based unused function detection
-        └── [GATE:REVIEW]    - Lab convention checks (INTENTIONAL: comments,
-                               real credential patterns, subprocess imports)
-```
-
-Additionally, `.claude/hooks/smoke_tests.py` probes all running services via HTTP if Docker is up.
 
 ## Mitigations
 
