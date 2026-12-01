@@ -16,9 +16,9 @@ The ASI04 hands-on lab has been presented at cybersecurity conferences and commu
 
 | Conference | Presentation status | Event details |
 |---|---|---|
-| **RSA Conference 2026** | Presented | [View event](https://www.cloud-village.org/rsa26) |
-| **DEF CON 26** | Presented | [Red Team Village schedule](https://redteamvillage.io/schedule/) |
-| **BruCON 26** | Presented | [BruCON conference](https://www.brucon.org/conference) |
+| **RSA Conference Cloud Village 2026** | Presented | [View event](https://www.cloud-village.org/rsa26) |
+| **DEFCON34** **Red Team Village 2026** | Presented | [Red Team Village schedule](https://redteamvillage.io/schedule/) |
+| **BruCONx12 ,Belgium 2026** | Presented | [BruCON conference](https://www.brucon.org/conference) |
 | **Black Hat Europe Arsenal, London 2026** | Upcoming | [Presenter listing](https://blackhat.com/europe/arsenal/schedule/presenters.html#aamiruddin-syed-49568) |
 | **BSides Seattle 2027** | Upcoming Confimed |  
 ## Lab Walkthrough
