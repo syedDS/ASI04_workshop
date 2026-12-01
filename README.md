@@ -20,7 +20,7 @@ The ASI04 hands-on lab has been presented at cybersecurity conferences and commu
 | **DEF CON 26** | Presented | [Red Team Village schedule](https://redteamvillage.io/schedule/) |
 | **BruCON 26** | Presented | [BruCON conference](https://www.brucon.org/conference) |
 | **Black Hat Europe Arsenal, London 2026** | Upcoming | [Presenter listing](https://blackhat.com/europe/arsenal/schedule/presenters.html#aamiruddin-syed-49568) |
-
+| **BSides Seattle 2027** | Upcoming Confimed |  
 ## Lab Walkthrough
 
 [![Watch the ASI04 lab walkthrough](https://img.shields.io/badge/YouTube-Watch%20Lab%20Walkthrough-red?logo=youtube&logoColor=white)](https://www.youtube.com/watch?v=DXlq9POfbgo)
