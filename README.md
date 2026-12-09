@@ -173,6 +173,8 @@ All credentials are fake test values (for example `pmak-test-ctf-001`, `AKIA_FAK
 
 ## Quick Start
 
+<img width="370" height="282" alt="Screenshot 2026-12-09 042957" src="https://github.com/user-attachments/assets/b6ded6b9-005c-430c-88bc-8a5330fed709" />
+
 ### Prerequisites
 
 - Docker & Docker Compose
