@@ -472,7 +472,23 @@ It has two modes:
 
 See [tests/README.md](tests/README.md) for setup and how to write a test.
 
+## Quality Gates
 
+This repo ships a set of automated Claude Code hooks (`.claude/settings.json`) that run on every file edit:
+
+```
+Edit/Write tool call
+        │
+        ▼
+  [PostToolUse hook → .claude/hooks/gate_runner.py]
+        │
+        ├── [GATE:SYNTAX]    - py_compile parse check
+        ├── [GATE:DEAD-CODE] - AST-based unused function detection
+        └── [GATE:REVIEW]    - Lab convention checks (INTENTIONAL: comments,
+                               real credential patterns, subprocess imports)
+```
+
+Additionally, `.claude/hooks/smoke_tests.py` probes all running services via HTTP if Docker is up.
 
 ## Mitigations
 
@@ -559,10 +575,19 @@ docker compose down --rmi all  # Remove images too
 
 ## References
 
-- [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/)
+- [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/top-10-for-agentic-applications-2026/)
+- [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/)
+- [OWASP Agentic Skills Top 10](https://owasp.org/www-project-agentic-skills-top-10/top10.html)
 - [OWASP Agentic AI Threats and Mitigations](https://genai.owasp.org/)
 - [SLSA Framework](https://slsa.dev/)
 - [Sigstore](https://sigstore.dev/)
+
+## License
+
+This lab is licensed under the [Apache License 2.0 with the Commons Clause](LICENSE).
+You are free to use, study, modify, and share it for learning, research, classrooms, internal training, and community events such as conference workshops and CTFs.
+You may not sell the lab, offer it as a paid hosted service, or run paid training whose value comes mainly from it without written permission.
+Because of the Commons Clause, this is source-available rather than OSI-approved open source.
 
 ## Disclaimer
 
